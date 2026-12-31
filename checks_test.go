@@ -164,6 +164,149 @@ func TestJSONEncodingErrors(t *testing.T) {
 	}
 }
 
+func TestPrepareSequence(t *testing.T) {
+	var nilResponse *Response
+	for _, tc := range []struct {
+		name, method string
+		steps        []Step
+		want         string
+	}{
+		{
+			name:   "empty",
+			method: "GET",
+			steps:  nil,
+			want:   "sequence cannot be empty",
+		},
+		{
+			name:   "nil",
+			method: "GET",
+			steps:  []Step{nil},
+			want:   "step 1: invalid sequence step",
+		},
+		{
+			name:   "typed nil",
+			method: "GET",
+			steps:  []Step{nilResponse},
+			want:   "step 1: nil response",
+		},
+		{
+			name:   "bad status",
+			method: "GET",
+			steps:  []Step{Status(200), Status(600)},
+			want:   "step 2: invalid final status 600",
+		},
+		{
+			name:   "bad header",
+			method: "GET",
+			steps:  []Step{Response{Status: 200, Headers: http.Header{"Content-Length": {"2"}}}},
+			want:   "step 1: Content-Length is managed by net/http",
+		},
+		{
+			name:   "head",
+			method: "HEAD",
+			steps:  []Step{JSON(200, badFixture{})},
+			want:   "step 1: response body is unavailable",
+		},
+		{
+			name:   "no content",
+			method: "GET",
+			steps:  []Step{XML(204, badXMLFixture{})},
+			want:   "step 1: response body is unavailable",
+		},
+		{
+			name:   "json",
+			method: "GET",
+			steps:  []Step{Status(503), JSON(200, badFixture{})},
+			want:   "step 2: cannot encode JSON response",
+		},
+		{
+			name:   "xml",
+			method: "GET",
+			steps:  []Step{XML(200, badXMLFixture{})},
+			want:   "step 1: cannot encode XML response",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := prepareSequence(tc.method, tc.steps)
+			if got != nil ||
+				err == nil ||
+				err.Error() != tc.want {
+				t.Fatalf("expected no replies and %q; actual diagnostic withheld", tc.want)
+			}
+		})
+	}
+}
+
+func TestSequenceSetup(t *testing.T) {
+	owner := &setupFailure{TB: t}
+	srv := NewServer(owner)
+
+	r := srv.Get("/users")
+
+	expectSetupFailure(t,
+		owner,
+		"GET /users: sequence cannot be empty",
+		func() {
+			r.Sequence()
+		})
+
+	expectSetupFailure(t,
+		owner,
+		"GET /users: step 2: cannot encode JSON response",
+		func() {
+			r.Sequence(Status(429), JSON(200, badFixture{}))
+		})
+
+	if srv.lookup(r.key) != nil || r.finished {
+		t.Fatal("failed setup published a route")
+	}
+
+	for _, n := range []int{0, 2} {
+		draft := srv.Get("/conflict").FailFirst(n, 503)
+		expectSetupFailure(t,
+			owner,
+			"GET /conflict: cannot combine FailFirst and Sequence",
+			func() {
+				draft.Sequence(Status(200))
+			})
+	}
+
+	r.Sequence(Status(201))
+
+	expectSetupFailure(t,
+		owner,
+		"GET /users: route already finished",
+		func() {
+			r.Sequence(Status(202))
+		})
+
+	expectSetupFailure(t,
+		owner,
+		"GET /users: route already finished",
+		func() {
+			r.ThenStatus(202)
+		})
+
+	expectSetupFailure(t,
+		owner,
+		"GET /users: route already finished",
+		func() {
+			r.FailFirst(1, 503)
+		})
+
+	expectSetupFailure(t,
+		owner,
+		"GET /users: route already registered",
+		func() {
+			srv.Get("/users").Sequence(Status(404))
+		})
+
+	got := srv.lookup(r.key).plan.response(1).status
+	if got != 201 {
+		t.Fatalf("original status = %d, want 201", got)
+	}
+}
+
 func TestXMLDiagnostic(t *testing.T) {
 	_, err := encodedReply(200, "application/xml", badXMLFixture{}, xml.Marshal)
 	if !errors.Is(err, errFixture) {

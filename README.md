@@ -98,22 +98,24 @@ srv.Delete("/users/42").ThenStatus(http.StatusNoContent)
 srv.Handle(http.MethodPatch, "/users/42").ThenStatus(http.StatusForbidden)
 ```
 
-Use `Handle(method, path)` for any HTTP method. Finish each route with one of `ThenStatus`, `ThenJSON`, `ThenXML` or `ThenResponse` before sending requests. An unfinished chain registers nothing.
+Use `Handle(method, path)` for any HTTP method. Finish each route with one of `Sequence`, `ThenStatus`, `ThenJSON`, `ThenXML` or `ThenResponse` before sending requests. An unfinished chain registers nothing.
 
 | Method | Behaviour |
 | --- | --- |
 | `Delay(d)` | Wait for `d` before sending headers on every matching request, including initial failures. Zero skips the wait. |
 | `FailFirst(n, status)` | Return an empty error response for the first `n` matches. Omit this call or use zero to serve the final response from the first request. |
-| `ThenStatus(status)` | Repeat the given status with an empty body. Use `ThenStatus(503)` for a permanent outage. |
+| `Sequence(steps...)` | Serve one step per matching request, then repeat the last response indefinitely. |
 | `ThenJSON(status, body)` | Encode the value once with `json.Marshal` and serve it as `application/json`. |
-| `ThenXML(status, body)` | Encode the value once with `xml.Marshal` and serve it as `application/xml` without an XML declaration. |
 | `ThenResponse(resp)` | Repeat a custom status, headers and raw body bytes. |
+| `ThenStatus(status)` | Repeat the given status with an empty body. Use `ThenStatus(503)` for a permanent outage. |
+| `ThenXML(status, body)` | Encode the value once with `xml.Marshal` and serve it as `application/xml` without an XML declaration. |
 
 Invalid configuration fails the test during setup.
 
 - Register each method and path pair once per server. Call `Delay` and `FailFirst` at most once each, in either order, before finishing the route.
-- Use a non-negative delay and failure count, a failure status from 400 to 599 and a final status from 200 to 599.
-- For HEAD requests and statuses 204, 205 and 304, use `ThenStatus` or `ThenResponse` with an empty body. Both `ThenJSON` and `ThenXML` require a response that permits a body and a value the encoder can marshal.
+- Supply at least one step to `Sequence`. Combining it with `FailFirst` fails setup, even when the failure count is zero.
+- Use a non-negative delay and failure count. `FailFirst` accepts statuses from 400 to 599. Each sequence step and each repeating response accepts statuses from 200 to 599.
+- For HEAD requests and statuses 204, 205 and 304, use a status or a custom response with an empty body. JSON and XML require a response that permits a body and a value the encoder can marshal.
 
 ## Custom headers and raw bodies
 
@@ -134,6 +136,35 @@ srv.Get("/limited").ThenResponse(mischief.Response{
 Mischief copies the headers and body during registration. You can change the originals after `ThenResponse` returns. For repeated values, use one key and a slice, such as `http.Header{"X-Tag": {"first", "second"}}`.
 
 Invalid header names or values and duplicate spellings such as `X-Tag` and `x-tag` fail setup. Mischief reserves `Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer` and `Upgrade` for the HTTP transport. Set `Content-Type` explicitly when it matters. Go may otherwise infer it from the body and can add headers such as `Date`.
+
+## Response sequences
+
+Use `Sequence` when the response changes between attempts. This route rate-limits the first request, reports a temporary outage on the second and serves users from the third request onwards.
+
+```go
+srv := mischief.NewServer(t)
+srv.Get("/users").Sequence(
+	mischief.Response{
+		Status:  http.StatusTooManyRequests,
+		Headers: http.Header{"Retry-After": {"5"}},
+		Body:    []byte("slow down"),
+	},
+	mischief.Status(http.StatusServiceUnavailable),
+	mischief.JSON(http.StatusOK, []string{"John"}),
+)
+```
+
+| Request | Status | Retry-After | Body |
+| --- | --- | --- | --- |
+| First | 429 | 5 | `slow down` |
+| Second | 503 | Absent | Empty |
+| Third and later | 200 | Absent | `["John"]` |
+
+**Requests advance the sequence.** The second request gets `503` even if it arrives immediately. Waiting five seconds alone doesn't advance the sequence. The client decides whether to honour `Retry-After`.
+
+Mix `mischief.Status`, `mischief.JSON`, `mischief.XML` and `mischief.Response` in any order. When you call `Sequence`, Mischief validates every step, copies raw headers and bodies, and encodes JSON and XML once per step. You can change the source data after registration returns.
+
+`Delay` applies to every step, including repeats. Concurrent callers share one sequence. The server assigns steps in the order it counts requests, so cancelling a request during the delay still consumes its step. See [sequence_http_test.go](sequence_http_test.go) for examples of recovery, mixed formats and concurrent requests.
 
 ## XML and malformed responses
 

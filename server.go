@@ -164,8 +164,8 @@ func (srv *Server) Get(path string) *Route {
 //
 // The method must be a valid HTTP token. The path must start with a slash and
 // contain neither a query string nor a fragment. Invalid input fails the test.
-// Register the route once with [Route.ThenStatus], [Route.ThenJSON],
-// [Route.ThenXML] or [Route.ThenResponse].
+// Register the route once with [Route.Sequence], [Route.ThenStatus],
+// [Route.ThenJSON], [Route.ThenXML] or [Route.ThenResponse].
 func (srv *Server) Handle(method, path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()

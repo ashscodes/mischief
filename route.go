@@ -15,9 +15,9 @@ type marshalFunc func(any) ([]byte, error)
 // [Server.Handle] or one of its shortcuts. Configure it on the test goroutine.
 // [Route.Delay] and [Route.FailFirst] may appear in either order.
 //
-// Register the route with [Route.ThenStatus], [Route.ThenJSON], [Route.ThenXML]
-// or [Route.ThenResponse]. Registering the same method and path twice fails
-// the test. Do not copy a Route or reuse it after registration.
+// Register the route with [Route.Sequence], [Route.ThenStatus], [Route.ThenJSON],
+// [Route.ThenXML] or [Route.ThenResponse]. Registering the same method and path
+// twice fails the test. Do not copy a Route or reuse it after registration.
 type Route struct {
 	srv *Server
 
@@ -68,18 +68,24 @@ func (r *Route) checkFinal(status int, withBody bool) error {
 
 func (r *Route) finish(final reply) {
 	r.srv.t.Helper()
-	r.plan.final = final
-	err := r.srv.register(r.key, r.plan)
-	if err != nil {
-		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
-	}
-	r.finished = true
+	plan := r.plan
+	plan.final = final
+	r.publish(plan)
 }
 
 func (r *Route) mustBeValid() {
 	if r == nil || r.srv == nil {
 		panic("mischief: route must be created using a Server")
 	}
+}
+
+func (r *Route) publish(plan scenario) {
+	r.srv.t.Helper()
+	err := r.srv.register(r.key, plan)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
+	}
+	r.finished = true
 }
 
 func (r *Route) thenEncoded(status int, body any, format, contentType string, marshal marshalFunc) {
@@ -121,7 +127,8 @@ func (r *Route) Delay(d time.Duration) *Route {
 // share the same failure count.
 //
 // A negative count, a status outside 400–599 or a second call to FailFirst
-// fails the test. A count of zero skips the initial failures.
+// fails the test. A count of zero skips the initial failures. Calling
+// [Route.Sequence] after FailFirst fails the test even when n is zero.
 func (r *Route) FailFirst(n, status int) *Route {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -134,6 +141,37 @@ func (r *Route) FailFirst(n, status int) *Route {
 	r.failFirstSet = true
 	r.plan.failCount, r.plan.failStatus = n, status
 	return r
+}
+
+// Sequence registers an ordered list of responses. Each matching request
+// consumes one step. The final response repeats indefinitely.
+//
+// Sequence requires at least one step and cannot be combined with
+// [Route.FailFirst]. [Route.Delay] applies to every step, including repeats.
+// Sequence prepares all steps before registering the route. If any step is
+// invalid, setup fails without registering a partial sequence.
+//
+// Concurrent callers share the same sequence. A request cancelled after its
+// attempt has been reserved still consumes that step.
+func (r *Route) Sequence(steps ...Step) {
+	r.mustBeValid()
+	r.srv.t.Helper()
+	if r.finished {
+		r.srv.t.Fatalf("%s %s: route already finished", r.key.method, r.key.path)
+	}
+
+	if r.failFirstSet {
+		r.srv.t.Fatalf("%s %s: cannot combine FailFirst and Sequence", r.key.method, r.key.path)
+	}
+
+	replies, err := prepareSequence(r.key.method, steps)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
+	}
+
+	plan := r.plan
+	plan.steps = replies
+	r.publish(plan)
 }
 
 // ThenJSON registers a repeating application/json response. It encodes body

@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// Response describes a fixed HTTP response for [Route.ThenResponse]. The route
-// copies Body and Headers at registration. You can reuse or modify the
-// originals after [Route.ThenResponse] returns.
+// Response describes a fixed HTTP response for [Route.ThenResponse] or a
+// step in [Route.Sequence]. Both methods copy Body and Headers at registration.
+// You can reuse or modify the originals after the method returns.
 type Response struct {
 	// Body contains optional raw bytes. Leave it empty for HEAD requests and
 	// statuses 204, 205 and 304.
@@ -26,6 +26,8 @@ type Response struct {
 	Status int
 }
 
+func (Response) sequenceStep() {}
+
 type reply struct {
 	body    []byte
 	headers http.Header
@@ -37,9 +39,15 @@ type scenario struct {
 	failCount  int
 	failStatus int
 	final      reply
+	steps      []reply
 }
 
 func (s scenario) response(attempt int64) reply {
+	if len(s.steps) > 0 {
+		index := min(attempt, int64(len(s.steps))) - 1
+		return s.steps[index]
+	}
+
 	if attempt <= int64(s.failCount) {
 		return reply{
 			status: s.failStatus,
@@ -103,6 +111,51 @@ func prepareResponse(method string, resp Response) (reply, error) {
 		headers: headers,
 		status:  resp.Status,
 	}, nil
+}
+
+func prepareSequence(method string, steps []Step) ([]reply, error) {
+	if len(steps) == 0 {
+		return nil, errors.New("sequence cannot be empty")
+	}
+
+	out := make([]reply, len(steps))
+
+	for i, step := range steps {
+		result, err := prepareStep(method, step)
+		if err != nil {
+			return nil, fmt.Errorf("step %d: %w", i+1, err)
+		}
+		out[i] = result
+	}
+	return out, nil
+}
+
+func prepareStep(method string, step Step) (reply, error) {
+	switch v := step.(type) {
+	case Response:
+		return prepareResponse(method, v)
+
+	case *Response:
+		if v == nil {
+			return reply{}, errors.New("nil response")
+		}
+		return prepareResponse(method, *v)
+
+	case encodedStep:
+		err := validateResponse(method, v.status, true)
+		if err != nil {
+			return reply{}, err
+		}
+
+		result, err := encodedReply(v.status, v.contentType, v.body, v.marshal)
+		if err != nil {
+			return reply{}, fmt.Errorf("cannot encode %s response", v.format)
+		}
+		return result, nil
+
+	default:
+		return reply{}, errors.New("invalid sequence step")
+	}
 }
 
 func validHeaderName(name string) bool {

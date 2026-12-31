@@ -53,6 +53,7 @@ func TestInvalidReceivers(t *testing.T) {
 		})
 		check(name+"/ThenStatus", routeMsg, func() { r.ThenStatus(200) })
 		check(name+"/Delay", routeMsg, func() { r.Delay(0) })
+		check(name+"/Sequence", routeMsg, func() { r.Sequence(mischief.Status(200)) })
 	}
 }
 

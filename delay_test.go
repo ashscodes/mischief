@@ -69,6 +69,77 @@ func TestCancelledAttemptCounts(t *testing.T) {
 	})
 }
 
+func TestCancelledSequenceStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := &Server{
+			done:   make(chan struct{}),
+			routes: make(map[routeKey]*endpoint),
+			t:      t,
+		}
+
+		srv.Get("/users").
+			Delay(time.Second).
+			Sequence(
+				Status(429),
+				Status(503),
+				Status(200))
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		rec := httptest.NewRecorder()
+		rec.Code = 0
+
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/users", nil)
+		finished := make(chan struct{})
+
+		go func() {
+			defer close(finished)
+			srv.serveHTTP(rec, req)
+		}()
+
+		synctest.Wait()
+
+		n := srv.Calls(http.MethodGet, "/users")
+		if n != 1 {
+			t.Fatalf("in flight = %d, want 1", n)
+		}
+
+		select {
+		case <-finished:
+			t.Fatal("first step skipped the delay")
+		default:
+		}
+
+		cancel()
+		synctest.Wait()
+
+		select {
+		case <-finished:
+		default:
+			t.Fatal("cancelled handler still waiting")
+		}
+
+		if rec.Code != 0 {
+			t.Fatalf("cancelled request wrote %d", rec.Code)
+		}
+
+		for _, want := range []int{503, 200, 200} {
+			w := httptest.NewRecorder()
+			start := time.Now()
+			srv.serveHTTP(w, httptest.NewRequest(http.MethodGet, "/users", nil))
+			if w.Code != want || time.Since(start) != time.Second {
+				t.Fatalf("got %d after %v, want %d after 1s", w.Code, time.Since(start), want)
+			}
+		}
+
+		n = srv.Calls(http.MethodGet, "/users")
+		if n != 4 {
+			t.Fatalf("calls = %d, want 4", n)
+		}
+	})
+}
+
 func TestConcurrentCalls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const batch, total = 25, 100
