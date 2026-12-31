@@ -1,3 +1,13 @@
+// Package mischief provides a local HTTP server for testing how clients handle
+// failures, delays and recovery.
+//
+// This route returns two 503 responses followed by a repeating JSON response.
+//
+//	srv := mischief.NewServer(t)
+//	srv.Get("/users").FailFirst(2, 503).ThenJSON(200, []string{"John"})
+//
+// Point the client under test at [Server.URL] and use [Server.Calls] to check
+// how many requests it made.
 package mischief
 
 import (
@@ -21,8 +31,9 @@ type routeKey struct {
 }
 
 // Server owns a loopback HTTP server and its per-route counters. Create it with
-// NewServer. Its zero value is invalid. Do not copy a Server.
+// [NewServer]. Its zero value is invalid. Do not copy a Server.
 type Server struct {
+	done     chan struct{}
 	mu       sync.RWMutex
 	routes   map[routeKey]*endpoint
 	t        testing.TB
@@ -83,6 +94,10 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	attempt := ep.calls.Add(1)
 	result := ep.plan.response(attempt)
+	if !waitForDelay(r.Context(), srv.done, ep.plan.delay) {
+		return
+	}
+
 	if result.json != nil {
 		w.Header().Set("Content-Type", "application/json")
 	}
@@ -97,6 +112,9 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Calls returns the number of requests matched by the registered method and
+// path, or zero for an unknown route. Use the path without a query string.
+// Requests count before any delay, even if the client later cancels them.
 func (srv *Server) Calls(method, path string) int {
 	srv.mustBeValid()
 	srv.t.Helper()
@@ -111,6 +129,9 @@ func (srv *Server) Calls(method, path string) int {
 	return int(ep.calls.Load())
 }
 
+// Client returns a new HTTP client with no timeout. Clients share the server's
+// transport, but each has its own timeout, redirect policy and cookie jar
+// settings.
 func (srv *Server) Client() *http.Client {
 	srv.mustBeValid()
 	srv.t.Helper()
@@ -119,36 +140,50 @@ func (srv *Server) Client() *http.Client {
 	}
 }
 
+// Delete starts a DELETE route for path. See [Server.Handle] for matching
+// rules.
 func (srv *Server) Delete(path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()
 	return srv.Handle(http.MethodDelete, path)
 }
 
+// Get starts a GET route for path. See [Server.Handle] for matching rules.
 func (srv *Server) Get(path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()
 	return srv.Handle(http.MethodGet, path)
 }
 
+// Handle starts a route matching method and the decoded URL path exactly. Query
+// parameters are ignored. Case and trailing slashes matter. Unmatched requests
+// receive an empty 404 response.
+//
+// The method must be a valid HTTP token. The path must start with a slash and
+// contain neither a query string nor a fragment. Invalid input fails the test.
+// Register the route once with [Route.ThenStatus] or [Route.ThenJSON].
 func (srv *Server) Handle(method, path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()
 	return srv.handle(method, path)
 }
 
+// Post starts a POST route for path. See [Server.Handle] for matching rules.
 func (srv *Server) Post(path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()
 	return srv.Handle(http.MethodPost, path)
 }
 
+// Put starts a PUT route for path. See [Server.Handle] for matching rules.
 func (srv *Server) Put(path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()
 	return srv.Handle(http.MethodPut, path)
 }
 
+// URL returns the server's base URL, including the scheme and port, without
+// a trailing slash.
 func (srv *Server) URL() string {
 	srv.mustBeValid()
 	srv.t.Helper()
@@ -157,7 +192,8 @@ func (srv *Server) URL() string {
 
 // NewServer starts a server and registers its cleanup with t. Configure routes
 // before sending requests. Subtests sharing a server also share its counters
-// and failure budgets.
+// and failure budgets. Cleanup interrupts pending delays before closing the
+// server. NewServer panics if t is nil.
 func NewServer(t testing.TB) *Server {
 	if t == nil {
 		panic("mischief: NewServer requires a non-nil testing.TB")
@@ -166,12 +202,16 @@ func NewServer(t testing.TB) *Server {
 	t.Helper()
 
 	srv := &Server{
+		done:   make(chan struct{}),
 		routes: make(map[routeKey]*endpoint),
 		t:      t,
 	}
 
 	srv.upstream = httptest.NewServer(http.HandlerFunc(srv.serveHTTP))
-	t.Cleanup(srv.upstream.Close)
+	t.Cleanup(func() {
+		close(srv.done)
+		srv.upstream.Close()
+	})
 	return srv
 }
 

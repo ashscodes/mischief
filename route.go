@@ -5,18 +5,38 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 )
 
-// Route configures one method and path on a Server. Obtain a route through
-// Handle, Get, Post, Put or Delete. Finish setup on the test goroutine with
-// ThenStatus or ThenJSON. Do not copy a Route or reuse it after registration.
+// Route configures one method and path on a [Server]. Obtain a route through
+// [Server.Handle] or one of its shortcuts. Configure it on the test goroutine.
+// [Route.Delay] and [Route.FailFirst] may appear in either order.
+//
+// Only [Route.ThenStatus] or [Route.ThenJSON] registers the route. Registering
+// the same method and path twice fails the test. Do not copy a Route or reuse
+// it after registration.
 type Route struct {
 	srv *Server
 
+	delaySet     bool
 	failFirstSet bool
 	finished     bool
 	key          routeKey
 	plan         scenario
+}
+
+func (r *Route) checkDelay(d time.Duration) error {
+	switch {
+	case r.finished:
+		return errors.New("route already finished")
+
+	case r.delaySet:
+		return errors.New("delay already set")
+
+	case d < 0:
+		return errors.New("negative delay")
+	}
+	return nil
 }
 
 func (r *Route) checkFailure(n, status int) error {
@@ -85,6 +105,31 @@ func (r *Route) mustBeValid() {
 	}
 }
 
+// Delay waits for d before sending response headers for each matching request,
+// including initial failures.
+//
+// A zero duration is valid. A negative duration or a second call to Delay fails
+// the test.
+func (r *Route) Delay(d time.Duration) *Route {
+	r.mustBeValid()
+	r.srv.t.Helper()
+
+	err := r.checkDelay(d)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
+	}
+
+	r.delaySet = true
+	r.plan.delay = d
+	return r
+}
+
+// FailFirst makes the first n matching requests return status with an empty
+// body. Later requests receive the response configured by [Route.ThenStatus]
+// or [Route.ThenJSON]. Concurrent callers share the same failure count.
+//
+// A negative count, a status outside 400–599 or a second call to FailFirst
+// fails the test. A count of zero skips the initial failures.
 func (r *Route) FailFirst(n, status int) *Route {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -99,6 +144,12 @@ func (r *Route) FailFirst(n, status int) *Route {
 	return r
 }
 
+// ThenJSON registers a repeating response with the given status and an
+// application/json content type. It encodes body once with [json.Marshal], so
+// later changes to body do not affect the response.
+//
+// The test fails if encoding fails, the method is HEAD, or the status is
+// outside 200–599 or is 204, 205 or 304.
 func (r *Route) ThenJSON(status int, body any) {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -106,6 +157,8 @@ func (r *Route) ThenJSON(status int, body any) {
 	r.finish(status, body, true)
 }
 
+// ThenStatus registers a repeating response with the given status and an empty
+// body. A status outside 200–599 fails the test.
 func (r *Route) ThenStatus(status int) {
 	r.mustBeValid()
 	r.srv.t.Helper()

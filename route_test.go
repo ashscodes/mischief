@@ -2,6 +2,19 @@ package mischief
 
 import "testing"
 
+func TestDelaySetup(t *testing.T) {
+	owner := &setupFailure{TB: t}
+	srv := NewServer(owner)
+	r := srv.Get("/x")
+	expectSetupFailure(t, owner, "GET /x: negative delay", func() { r.Delay(-1) })
+
+	r.Delay(0)
+	expectSetupFailure(t, owner, "GET /x: delay already set", func() { r.Delay(0) })
+
+	r.ThenStatus(200)
+	expectSetupFailure(t, owner, "GET /x: route already finished", func() { r.Delay(1) })
+}
+
 func TestInvalidSetup(t *testing.T) {
 	srv := NewServer(t)
 	srv.Get("/users").FailFirst(0, 503).ThenStatus(200)

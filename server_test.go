@@ -48,6 +48,7 @@ func TestInvalidReceivers(t *testing.T) {
 		check(name+"/FailFirst", routeMsg, func() { r.FailFirst(1, 503) })
 		check(name+"/ThenJSON", routeMsg, func() { r.ThenJSON(200, nil) })
 		check(name+"/ThenStatus", routeMsg, func() { r.ThenStatus(200) })
+		check(name+"/Delay", routeMsg, func() { r.Delay(0) })
 	}
 }
 

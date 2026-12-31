@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-
 var errFixture = errors.New("SYNTHETIC_SECRET_MARKER")
 
 type badFixture struct{}

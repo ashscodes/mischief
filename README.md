@@ -1,6 +1,6 @@
 # mischief
 
-Mischief is a Go testing library for making an HTTP dependency fail on cue. Start a local server, decide how many requests should fail, then check how your client handles recovery.
+Mischief is a Go testing library for simulating slow or failing HTTP dependencies. Start a local server, configure how each route responds, then check how your client handles timeouts, retries and recovery.
 
 ```go
 srv := mischief.NewServer(t)
@@ -102,13 +102,40 @@ Use `Handle(method, path)` for any HTTP method. Finish each route with `ThenStat
 
 | Method | Behaviour |
 | --- | --- |
-| `FailFirst(n, status)` | Return an empty error response for the first `n` matches. Omit this call or use zero to serve the final response immediately. |
+| `Delay(d)` | Wait for `d` before sending headers on every matching request, including initial failures. Zero skips the wait. |
+| `FailFirst(n, status)` | Return an empty error response for the first `n` matches. Omit this call or use zero to serve the final response from the first request. |
 | `ThenStatus(status)` | Repeat the given status with an empty body. Use `ThenStatus(503)` for a permanent outage. |
 | `ThenJSON(status, body)` | Encode the value once with `json.Marshal` and repeat those bytes with `Content-Type: application/json`. Later changes to the value have no effect. |
 
 Invalid configuration fails the test during setup. Use a non-negative failure count, a failure status from 400 to 599 and a final status from 200 to 599. JSON responses require an encodable value and are unavailable for HEAD requests or statuses 204, 205 and 304.
 
-Register each method and path pair once per server. Calling `FailFirst` twice or changing a finished route also fails the test.
+Register each method and path pair once per server. You can call `Delay` and `FailFirst` in either order. A negative delay, repeating either modifier or changing a finished route fails the test.
+
+## Test timeouts and cancellation
+
+Give the client a shorter deadline than the server's delay. Add this test to `users_test.go` above and include `"context"` and `"errors"` in its imports.
+
+```go
+func TestUsersTimeout(t *testing.T) {
+	srv := mischief.NewServer(t)
+	srv.Get("/users").Delay(time.Minute).ThenJSON(http.StatusOK, []string{"John"})
+
+	client := srv.Client()
+	client.Timeout = 100 * time.Millisecond
+	resp, err := client.Get(srv.URL() + "/users")
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("GET /users returned %v, want deadline exceeded", err)
+	}
+}
+```
+
+The test checks the client's error without measuring elapsed time. The server stops waiting when the request context is cancelled. Other routes can respond while this one waits.
+
+To test explicit cancellation after the request reaches the server, wait for `srv.Calls(http.MethodGet, "/users")` to reach one before cancelling the request context. Use a deadline to bound that wait. See [TestCancelDuringDelay](timing_test.go) for a complete example.
 
 ## Matching and counting requests
 
@@ -124,11 +151,13 @@ With only `srv.Get("/users")` configured, requests behave as follows.
 
 Read the count with `srv.Calls(http.MethodGet, "/users")`. Use the registered path without query parameters. Unknown keys return zero.
 
-Each matching request increments its route's counter before the server writes the response. Concurrent requests share the same failure count. The order in which the server assigns attempt numbers determines which requests fail, even if the responses arrive in a different order.
+Each match increments the counter **before the delay starts**. Cancelling a request during the wait still uses its attempt. For example, with `FailFirst(1, 503)`, cancelling the first matched request leaves the next request eligible for the final response. A request cancelled before it reaches the handler consumes nothing.
+
+Concurrent requests share the same failure count. The order in which the server assigns attempt numbers determines which requests fail, even if the responses arrive in a different order.
 
 ## Server lifetime
 
-`mischief.NewServer(t)` starts an HTTP server on a loopback address and registers cleanup with the test. Create a fresh server in each subtest to keep counters independent.
+`mischief.NewServer(t)` starts an HTTP server on a loopback address and registers cleanup with the test. Cleanup interrupts pending delays before closing the server. Create a fresh server in each subtest to keep counters independent.
 
 Each call to `srv.Client()` returns a new `*http.Client` sharing the server's transport. Set a timeout on the client you use. You can also use your own HTTP client with `srv.URL()`.
 
