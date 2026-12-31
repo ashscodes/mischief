@@ -7,6 +7,9 @@ import (
 	"net/http"
 )
 
+// Route configures one method and path on a Server. Obtain a route through
+// Handle, Get, Post, Put or Delete. Finish setup on the test goroutine with
+// ThenStatus or ThenJSON. Do not copy a Route or reuse it after registration.
 type Route struct {
 	srv *Server
 
@@ -59,17 +62,13 @@ func (r *Route) finish(status int, body any, withJSON bool) {
 	}
 
 	final := reply{status: status}
-
 	if withJSON {
-		data, err := json.Marshal(body)
+		final, err = jsonReply(status, body)
 		if err != nil {
-			r.srv.t.Fatalf("%s %s: failed to marshal JSON: %v",
+			r.srv.t.Fatalf("%s %s: cannot encode JSON response",
 				r.key.method,
-				r.key.path,
-				err)
+				r.key.path)
 		}
-
-		final.json = data
 	}
 
 	r.plan.final = final
@@ -112,4 +111,16 @@ func (r *Route) ThenStatus(status int) {
 	r.srv.t.Helper()
 
 	r.finish(status, nil, false)
+}
+
+func jsonReply(status int, body any) (reply, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return reply{}, fmt.Errorf("failed to marshal JSON: %w", err)
+	}
+
+	return reply{
+		json:   data,
+		status: status,
+	}, nil
 }

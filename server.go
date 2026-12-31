@@ -20,6 +20,8 @@ type routeKey struct {
 	path   string
 }
 
+// Server owns a loopback HTTP server and its per-route counters. Create it with
+// NewServer. Its zero value is invalid. Do not copy a Server.
 type Server struct {
 	mu       sync.RWMutex
 	routes   map[routeKey]*endpoint
@@ -58,10 +60,6 @@ func (srv *Server) mustBeValid() {
 func (srv *Server) register(key routeKey, plan scenario) error {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
-	if srv.routes == nil {
-		srv.routes = make(map[routeKey]*endpoint)
-	}
-
 	if srv.routes[key] != nil {
 		return errors.New("route already registered")
 	}
@@ -91,20 +89,12 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(result.status)
 	if result.json != nil {
+		// A client may disconnect after the attempt has been counted.
 		_, err := w.Write(result.json)
 		if err != nil {
-			srv.t.Logf("failed to write response: %v", err)
+			return
 		}
 	}
-}
-
-func (srv *Server) url() string {
-	srv.mu.RLock()
-	defer srv.mu.RUnlock()
-	if srv.upstream == nil {
-		return ""
-	}
-	return srv.upstream.URL
 }
 
 func (srv *Server) Calls(method, path string) int {
@@ -162,9 +152,12 @@ func (srv *Server) Put(path string) *Route {
 func (srv *Server) URL() string {
 	srv.mustBeValid()
 	srv.t.Helper()
-	return srv.url()
+	return srv.upstream.URL
 }
 
+// NewServer starts a server and registers its cleanup with t. Configure routes
+// before sending requests. Subtests sharing a server also share its counters
+// and failure budgets.
 func NewServer(t testing.TB) *Server {
 	if t == nil {
 		panic("mischief: NewServer requires a non-nil testing.TB")

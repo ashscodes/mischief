@@ -19,6 +19,13 @@ func TestInvalidSetup(t *testing.T) {
 		"no content":         r.checkFinal(204, true),
 		"finished":           (&Route{finished: true}).checkFinal(200, false),
 		"duplicate route":    srv.register(key, scenario{}),
+		"empty method":       validateKey("", "/"),
+		"relative path":      validateKey("GET", "users"),
+		"fragment":           validateKey("GET", "/users#name"),
+		"terminal 600":       r.checkFinal(600, false),
+		"HEAD JSON":          (&Route{key: routeKey{method: "HEAD"}}).checkFinal(200, true),
+		"205 JSON":           r.checkFinal(205, true),
+		"304 JSON":           r.checkFinal(304, true),
 	} {
 		if err == nil {
 			t.Errorf("%s: expected an error", name)

@@ -88,7 +88,7 @@ func TestUsersRecover(t *testing.T) {
 
 	client := srv.Client()
 	client.Timeout = 2 * time.Second
-	got, err := fetchUsers(client, srv.URL()+"/users", 3)
+	got, err := fetchUsers(client, srv.URL()+"/users", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
