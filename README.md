@@ -98,18 +98,75 @@ srv.Delete("/users/42").ThenStatus(http.StatusNoContent)
 srv.Handle(http.MethodPatch, "/users/42").ThenStatus(http.StatusForbidden)
 ```
 
-Use `Handle(method, path)` for any HTTP method. Finish each route with `ThenStatus` or `ThenJSON` before sending requests. An unfinished chain registers nothing.
+Use `Handle(method, path)` for any HTTP method. Finish each route with one of `ThenStatus`, `ThenJSON`, `ThenXML` or `ThenResponse` before sending requests. An unfinished chain registers nothing.
 
 | Method | Behaviour |
 | --- | --- |
 | `Delay(d)` | Wait for `d` before sending headers on every matching request, including initial failures. Zero skips the wait. |
 | `FailFirst(n, status)` | Return an empty error response for the first `n` matches. Omit this call or use zero to serve the final response from the first request. |
 | `ThenStatus(status)` | Repeat the given status with an empty body. Use `ThenStatus(503)` for a permanent outage. |
-| `ThenJSON(status, body)` | Encode the value once with `json.Marshal` and repeat those bytes with `Content-Type: application/json`. Later changes to the value have no effect. |
+| `ThenJSON(status, body)` | Encode the value once with `json.Marshal` and serve it as `application/json`. |
+| `ThenXML(status, body)` | Encode the value once with `xml.Marshal` and serve it as `application/xml` without an XML declaration. |
+| `ThenResponse(resp)` | Repeat a custom status, headers and raw body bytes. |
 
-Invalid configuration fails the test during setup. Use a non-negative failure count, a failure status from 400 to 599 and a final status from 200 to 599. JSON responses require an encodable value and are unavailable for HEAD requests or statuses 204, 205 and 304.
+Invalid configuration fails the test during setup.
 
-Register each method and path pair once per server. You can call `Delay` and `FailFirst` in either order. A negative delay, repeating either modifier or changing a finished route fails the test.
+- Register each method and path pair once per server. Call `Delay` and `FailFirst` at most once each, in either order, before finishing the route.
+- Use a non-negative delay and failure count, a failure status from 400 to 599 and a final status from 200 to 599.
+- For HEAD requests and statuses 204, 205 and 304, use `ThenStatus` or `ThenResponse` with an empty body. Both `ThenJSON` and `ThenXML` require a response that permits a body and a value the encoder can marshal.
+
+## Custom headers and raw bodies
+
+This example simulates a permanently rate-limited endpoint. Every request returns `429 Too Many Requests` with a `Retry-After: 5` header. Mischief does not enforce the retry interval or automatically recover after five seconds. The client under test is responsible for interpreting the header.
+
+```go
+srv := mischief.NewServer(t)
+srv.Get("/limited").ThenResponse(mischief.Response{
+	Body: []byte("try again later"),
+	Headers: http.Header{
+		"Retry-After":  {"5"},
+		"Content-Type": {"text/plain"},
+	},
+	Status: http.StatusTooManyRequests,
+})
+```
+
+Mischief copies the headers and body during registration. You can change the originals after `ThenResponse` returns. For repeated values, use one key and a slice, such as `http.Header{"X-Tag": {"first", "second"}}`.
+
+Invalid header names or values and duplicate spellings such as `X-Tag` and `x-tag` fail setup. Mischief reserves `Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer` and `Upgrade` for the HTTP transport. Set `Content-Type` explicitly when it matters. Go may otherwise infer it from the body and can add headers such as `Date`.
+
+## XML and malformed responses
+
+For a single XML document, use a tagged struct with a root element. This example uses the standard library's `encoding/xml` package.
+
+```go
+type User struct {
+	XMLName xml.Name `xml:"user"`
+	ID      int      `xml:"id,attr"`
+	Name    string   `xml:"name"`
+}
+
+srv := mischief.NewServer(t)
+srv.Get("/users/42").ThenXML(http.StatusOK, User{ID: 42, Name: "John & Jo"})
+```
+
+Each request returns `200` with this body.
+
+```xml
+<user id="42"><name>John &amp; Jo</name></user>
+```
+
+To test a decoding failure after a successful HTTP request, send incomplete XML as raw bytes.
+
+```go
+srv.Get("/broken").ThenResponse(mischief.Response{
+	Body:    []byte("<user>"),
+	Headers: http.Header{"Content-Type": {"application/xml"}},
+	Status:  http.StatusOK,
+})
+```
+
+[TestMalformedXML](xml_test.go) checks that the client receives the exact bytes and that `xml.Unmarshal` rejects them. [TestMalformedJSON](custom_response_test.go) uses the same approach for JSON.
 
 ## Test timeouts and cancellation
 

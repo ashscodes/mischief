@@ -98,14 +98,17 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if result.json != nil {
-		w.Header().Set("Content-Type", "application/json")
+	for name, values := range result.headers {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
 	}
 
 	w.WriteHeader(result.status)
-	if result.json != nil {
+
+	if len(result.body) > 0 {
 		// A client may disconnect after the attempt has been counted.
-		_, err := w.Write(result.json)
+		_, err := w.Write(result.body)
 		if err != nil {
 			return
 		}
@@ -161,7 +164,8 @@ func (srv *Server) Get(path string) *Route {
 //
 // The method must be a valid HTTP token. The path must start with a slash and
 // contain neither a query string nor a fragment. Invalid input fails the test.
-// Register the route once with [Route.ThenStatus] or [Route.ThenJSON].
+// Register the route once with [Route.ThenStatus], [Route.ThenJSON],
+// [Route.ThenXML] or [Route.ThenResponse].
 func (srv *Server) Handle(method, path string) *Route {
 	srv.mustBeValid()
 	srv.t.Helper()

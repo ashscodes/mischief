@@ -2,19 +2,22 @@ package mischief
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
 	"time"
 )
 
+type marshalFunc func(any) ([]byte, error)
+
 // Route configures one method and path on a [Server]. Obtain a route through
 // [Server.Handle] or one of its shortcuts. Configure it on the test goroutine.
 // [Route.Delay] and [Route.FailFirst] may appear in either order.
 //
-// Only [Route.ThenStatus] or [Route.ThenJSON] registers the route. Registering
-// the same method and path twice fails the test. Do not copy a Route or reuse
-// it after registration.
+// Register the route with [Route.ThenStatus], [Route.ThenJSON], [Route.ThenXML]
+// or [Route.ThenResponse]. Registering the same method and path twice fails
+// the test. Do not copy a Route or reuse it after registration.
 type Route struct {
 	srv *Server
 
@@ -56,43 +59,17 @@ func (r *Route) checkFailure(n, status int) error {
 	return nil
 }
 
-func (r *Route) checkFinal(status int, withJSON bool) error {
+func (r *Route) checkFinal(status int, withBody bool) error {
 	if r.finished {
 		return errors.New("route already finished")
 	}
-
-	if status < 200 || status > 599 {
-		return fmt.Errorf("invalid final status %d", status)
-	}
-
-	if withJSON && (r.key.method == http.MethodHead ||
-		status == 204 ||
-		status == 205 ||
-		status == 304) {
-		return errors.New("JSON response is unavailable")
-	}
-	return nil
+	return validateResponse(r.key.method, status, withBody)
 }
 
-func (r *Route) finish(status int, body any, withJSON bool) {
+func (r *Route) finish(final reply) {
 	r.srv.t.Helper()
-	err := r.checkFinal(status, withJSON)
-	if err != nil {
-		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
-	}
-
-	final := reply{status: status}
-	if withJSON {
-		final, err = jsonReply(status, body)
-		if err != nil {
-			r.srv.t.Fatalf("%s %s: cannot encode JSON response",
-				r.key.method,
-				r.key.path)
-		}
-	}
-
 	r.plan.final = final
-	err = r.srv.register(r.key, r.plan)
+	err := r.srv.register(r.key, r.plan)
 	if err != nil {
 		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
 	}
@@ -103,6 +80,20 @@ func (r *Route) mustBeValid() {
 	if r == nil || r.srv == nil {
 		panic("mischief: route must be created using a Server")
 	}
+}
+
+func (r *Route) thenEncoded(status int, body any, format, contentType string, marshal marshalFunc) {
+	r.srv.t.Helper()
+	err := r.checkFinal(status, true)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
+	}
+
+	final, err := encodedReply(status, contentType, body, marshal)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: cannot encode %s response", r.key.method, r.key.path, format)
+	}
+	r.finish(final)
 }
 
 // Delay waits for d before sending response headers for each matching request,
@@ -125,8 +116,9 @@ func (r *Route) Delay(d time.Duration) *Route {
 }
 
 // FailFirst makes the first n matching requests return status with an empty
-// body. Later requests receive the response configured by [Route.ThenStatus]
-// or [Route.ThenJSON]. Concurrent callers share the same failure count.
+// body. Later requests receive the response configured by [Route.ThenStatus],
+// [Route.ThenJSON], [Route.ThenXML] or [Route.ThenResponse]. Concurrent callers
+// share the same failure count.
 //
 // A negative count, a status outside 400–599 or a second call to FailFirst
 // fails the test. A count of zero skips the initial failures.
@@ -144,17 +136,34 @@ func (r *Route) FailFirst(n, status int) *Route {
 	return r
 }
 
-// ThenJSON registers a repeating response with the given status and an
-// application/json content type. It encodes body once with [json.Marshal], so
-// later changes to body do not affect the response.
-//
-// The test fails if encoding fails, the method is HEAD, or the status is
-// outside 200–599 or is 204, 205 or 304.
+// ThenJSON registers a repeating application/json response. It encodes body
+// once with [json.Marshal] during setup. HEAD and statuses 204, 205 and 304
+// cannot carry an encoded response.
 func (r *Route) ThenJSON(status int, body any) {
 	r.mustBeValid()
 	r.srv.t.Helper()
 
-	r.finish(status, body, true)
+	r.thenEncoded(status, body, "JSON", "application/json", json.Marshal)
+}
+
+// ThenResponse registers a repeating response and copies its headers and body.
+// The status must be between 200 and 599. HEAD, 204, 205 and 304 require an
+// empty body. Set Content-Type explicitly when the exact value matters. Use one
+// spelling per header. Invalid headers and the transport-managed fields
+// Content-Length, Transfer-Encoding, Connection, Trailer and Upgrade fail the
+// test during setup.
+func (r *Route) ThenResponse(resp Response) {
+	r.mustBeValid()
+	r.srv.t.Helper()
+	if r.finished {
+		r.srv.t.Fatalf("%s %s: route already finished", r.key.method, r.key.path)
+	}
+
+	final, err := prepareResponse(r.key.method, resp)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
+	}
+	r.finish(final)
 }
 
 // ThenStatus registers a repeating response with the given status and an empty
@@ -162,18 +171,29 @@ func (r *Route) ThenJSON(status int, body any) {
 func (r *Route) ThenStatus(status int) {
 	r.mustBeValid()
 	r.srv.t.Helper()
-
-	r.finish(status, nil, false)
+	r.ThenResponse(Response{Status: status})
 }
 
-func jsonReply(status int, body any) (reply, error) {
-	data, err := json.Marshal(body)
+// ThenXML registers a repeating application/xml response. It encodes body once
+// with [xml.Marshal] without adding an XML declaration. HEAD and statuses 204,
+// 205 and 304 cannot carry an encoded response.
+func (r *Route) ThenXML(status int, body any) {
+	r.mustBeValid()
+	r.srv.t.Helper()
+	r.thenEncoded(status, body, "XML", "application/xml", xml.Marshal)
+}
+
+func encodedReply(status int, contentType string, body any, marshal marshalFunc) (reply, error) {
+	data, err := marshal(body)
 	if err != nil {
-		return reply{}, fmt.Errorf("failed to marshal JSON: %w", err)
+		return reply{}, fmt.Errorf("failed to encode response: %w", err)
 	}
 
 	return reply{
-		json:   data,
+		body: data,
+		headers: http.Header{
+			"Content-Type": {contentType},
+		},
 		status: status,
 	}, nil
 }
