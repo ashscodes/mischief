@@ -49,6 +49,24 @@ func TestRecovery(t *testing.T) {
 
 The first request returns 503. Every later request returns 200. Your client decides when to retry. Mischief closes the server automatically when the test finishes.
 
+## Benchmarks
+
+Mischief prepares responses during setup and keeps request inspection opt-in. Response selection, route lookup and concurrent attempt reservation recorded zero allocations in these benchmarks.
+
+| Operation                      |  Time/op | Allocs/op |
+| ------------------------------ | -------: | --------: |
+| Response selection             |  5.41 ns |         0 |
+| Route lookup                   | 18.10 ns |         0 |
+| Concurrent attempt reservation | 72.18 ns |         0 |
+| Pre-encoded JSON delivery      | 383.9 ns |         9 |
+| HTTP loopback request          | 37.90 µs |        78 |
+
+Times are medians of five two-second runs on an Apple M1 Pro (darwin/arm64). Results vary by hardware and Go version.
+
+```sh
+go test -run '^$' -bench . -benchmem -benchtime=2s -count=5
+```
+
 ## Documentation
 
 Browse the [API reference](docs/README.md) or try the [runnable examples](docs/examples.md) for retry recovery, timeouts and checking idempotency keys.
