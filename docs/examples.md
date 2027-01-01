@@ -203,7 +203,7 @@ See [InspectOptions](inspect-options.md) for capture limits and [Observation](ob
 
 ## Recover from transport failures
 
-Save this example as `fault_test.go`. The first request fails before headers. The second returns a response, so you must read its body to detect the failure. The next two requests confirm that recovery persists.
+Save this example as `fault_test.go`. The first request fails before final response headers. The second returns a response, so you must read its body to detect the failure. The next two requests confirm that recovery persists.
 
 The helper uses a private transport with keep-alives disabled. This prevents an automatic retry on a reused connection from hiding the disconnect. The timeout bounds the test. A deadline or cancellation would fail the first assertion about the transport error.
 
@@ -236,13 +236,13 @@ func TestFaultRecovery(t *testing.T) {
 	resp, err := client.Get(url)
 	if resp != nil {
 		resp.Body.Close()
-		t.Fatal("disconnect returned headers")
+		t.Fatal("disconnect returned final response headers")
 	}
 
 	if err == nil ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled) {
-		t.Fatal("expected a transport failure before headers")
+		t.Fatal("expected a transport failure before final response headers")
 	}
 
 	got := srv.Calls("GET", "/feed")

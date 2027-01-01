@@ -22,7 +22,7 @@ Call `Delay`, `FailFirst` and `Inspect` at most once each, in any order. Each re
 func (r *Route) Delay(d time.Duration) *Route
 ```
 
-Wait after inspection and before sending headers on every attempt, including failures and repeated steps. Zero skips the wait. Negative durations fail setup. Cancelling a request during the delay consumes its attempt. See [timeouts and cancellation](examples.md#test-timeouts-and-cancellation).
+Wait after inspection and before sending final response headers or triggering a fault on each attempt, including repeated steps. Zero skips the wait. Negative durations fail setup. Cancelling a request during the delay consumes its attempt. See [timeouts and cancellation](examples.md#test-timeouts-and-cancellation).
 
 ## FailFirst
 
@@ -78,4 +78,4 @@ srv.Get("/feed").Sequence(
 )
 ```
 
-Every request to `/offline` loses the connection before headers. On `/feed`, the first match disconnects, the second sends a short body and all later matches return 204. Each fault consumes one attempt. Inspection and delay still run before delivery. See [transport failures](step.md#transport-failures) for the client-visible errors.
+Every request to `/offline` loses the connection before final response headers. On `/feed`, the first match disconnects, the second sends a short body and all later matches return 204. Each fault consumes one attempt. Inspection and delay still run before delivery. See [transport failures](step.md#transport-failures) for the client-visible errors.

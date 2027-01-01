@@ -52,9 +52,11 @@ Both faults close the loopback HTTP/1.1 connection. Choose the failure according
 
 | Step | What the server sends | What the client observes on a fresh connection |
 | --- | --- | --- |
-| `Disconnect()` | No response headers or status | `client.Get` returns a nil response and a transport error. |
+| `Disconnect()` | Closes before final response headers | `client.Get` returns a nil response and a transport error. |
 | `Truncate(200, []byte("abc"))` | Status 200, `Content-Length: 4` and three bytes | `client.Get` succeeds. `io.ReadAll(resp.Body)` returns `abc` and `io.ErrUnexpectedEOF`. |
 | `Truncate(200, nil)` | Status 200, `Content-Length: 1` and zero bytes | Reading the body returns no bytes and `io.ErrUnexpectedEOF`. |
+
+When a client sends `Expect: 100-continue`, Go may send an informational `100 Continue` as inspection starts reading the request body. Mischief can still capture the body before `Disconnect()` closes the connection without sending a final response.
 
 `Truncate` takes the bytes to send. Mischief advertises one additional byte and copies the prefix when `Sequence` registers the route. You can change the original slice after registration. Truncation requires a body, so HEAD and statuses 204, 205 and 304 fail setup even with a nil prefix.
 

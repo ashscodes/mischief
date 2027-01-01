@@ -104,8 +104,9 @@ func (r *Route) thenEncoded(status int, body any, format, contentType string, ma
 	r.finish(final)
 }
 
-// Delay waits for d before sending response headers for each matching request,
-// including initial failures. The wait starts after any request inspection.
+// Delay waits for d after request inspection and before sending final response
+// headers or triggering a fault. It applies to every match, including initial
+// failures.
 //
 // A zero duration is valid. A negative duration or a second call to Delay fails
 // the test.

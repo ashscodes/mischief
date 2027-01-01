@@ -17,9 +17,11 @@ type faultStep struct {
 func (faultStep) sequenceStep() {}
 
 // Disconnect returns a [Step] that closes the HTTP/1.1 connection before
-// sending response headers. The request fails unless the client recovers,
-// for example by automatically retrying on a new connection. A retry that
-// reaches the route consumes another attempt.
+// sending final response headers. If the request includes Expect: 100-continue,
+// Go may send an informational 100 Continue when inspection reads the body.
+//
+// The transport may retry the request on a new connection. A retry that reaches
+// the route consumes another attempt.
 func Disconnect() Step {
 	return faultStep{kind: disconnect}
 }
