@@ -1,0 +1,45 @@
+name: Test
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.25.x', 'stable']
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - run: go version
+      - name: Check formatting and module files
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "$files"
+            exit 1
+          fi
+          go mod tidy -diff
+
+      - run: go vet ./...
+      - run: go test -count=1 -coverprofile=coverage.out ./...
+      - run: go tool cover -func=coverage.out
+      - run: go test -race -shuffle=on -count=1 ./...
+      - run: sh scripts/test-examples.sh
