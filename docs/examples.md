@@ -4,7 +4,7 @@
 
 Each example is a complete test file. Use any of them in a package named `users` with [Mischief installed](../README.md#installation). Run `go test -v .` from that directory.
 
-[Retry recovery](#test-a-retrying-client) · [Timeouts](#test-timeouts-and-cancellation) · [Retried POST](#check-a-retried-post)
+[Retry recovery](#test-a-retrying-client) · [Timeouts](#test-timeouts-and-cancellation) · [Retried POST](#check-a-retried-post) · [Transport failures](#recover-from-transport-failures)
 
 ## Test a retrying client
 
@@ -200,3 +200,98 @@ func TestOrderRetry(t *testing.T) {
 The client has three attempts available and stops after the second. Checking `Calls` separately catches an extra retry beyond the two stored observations. These checks verify what the client sent. Verifying how many orders a service committed requires tracking that operation separately. See [inspection_http_test.go](../inspection_http_test.go) for changed keys, changed payloads and concurrent requests.
 
 See [InspectOptions](inspect-options.md) for capture limits and [Observation](observation.md) for comparison rules.
+
+## Recover from transport failures
+
+Save this example as `fault_test.go`. The first request fails before headers. The second returns a response, so you must read its body to detect the failure. The next two requests confirm that recovery persists.
+
+The helper uses a private transport with keep-alives disabled. This prevents an automatic retry on a reused connection from hiding the disconnect. The timeout bounds the test. A deadline or cancellation would fail the first assertion about the transport error.
+
+```go
+package users_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/ashscodes/mischief"
+)
+
+func TestFaultRecovery(t *testing.T) {
+	srv := mischief.NewServer(t)
+	srv.Get("/feed").Sequence(
+		mischief.Disconnect(),
+		mischief.Truncate(200, []byte("abc")),
+		mischief.Status(204),
+	)
+
+	client := faultClient(t)
+
+	url := srv.URL() + "/feed"
+
+	resp, err := client.Get(url)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatal("disconnect returned headers")
+	}
+
+	if err == nil ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) {
+		t.Fatal("expected a transport failure before headers")
+	}
+
+	got := srv.Calls("GET", "/feed")
+	if got != 1 {
+		t.Fatalf("first request used %d attempts", got)
+	}
+
+	resp, err = client.Get(url)
+	if err != nil {
+		t.Fatal("expected response headers before truncation")
+	}
+
+	data, readErr := io.ReadAll(resp.Body)
+
+	resp.Body.Close()
+
+	if resp.Proto != "HTTP/1.1" ||
+		resp.StatusCode != 200 ||
+		resp.ContentLength != 4 {
+		t.Fatal("incorrect response metadata")
+	}
+
+	if string(data) != "abc" || !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		t.Fatal("expected three bytes and unexpected EOF")
+	}
+
+	for _, n := range []int{3, 4} {
+		resp, err = client.Get(url)
+		if err != nil {
+			t.Fatal("recovery failed")
+		}
+
+		resp.Body.Close()
+
+		if resp.StatusCode != 204 || srv.Calls("GET", "/feed") != n {
+			t.Fatalf("incorrect recovery at attempt %d", n)
+		}
+	}
+}
+
+func faultClient(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http.Transport{DisableKeepAlives: true}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: tr,
+	}
+}
+```
+
+For a POST that commits before the connection drops, see [TestLostOrderResponse](../response_test.go). The test fixture records the order before handing the request to Mischief. It checks for one commit before retrying, then verifies two requests, one commit and one recognised replay. Both requests must carry the same key and payload. The fixture owns deduplication.

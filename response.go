@@ -30,6 +30,7 @@ func (Response) sequenceStep() {}
 
 type reply struct {
 	body    []byte
+	fault   faultKind
 	headers http.Header
 	status  int
 }
@@ -54,6 +55,27 @@ func (s scenario) response(attempt int64) reply {
 		}
 	}
 	return s.final
+}
+
+func prepareFault(method string, step faultStep) (reply, error) {
+	switch step.kind {
+	case disconnect:
+		return reply{fault: disconnect}, nil
+
+	case truncate:
+		err := validateResponse(method, step.status, true)
+		if err != nil {
+			return reply{}, err
+		}
+		return reply{
+			body:   bytes.Clone(step.prefix),
+			fault:  truncate,
+			status: step.status,
+		}, nil
+
+	default:
+		return reply{}, errors.New("invalid transport fault")
+	}
 }
 
 func prepareHeaders(src http.Header) (http.Header, error) {
@@ -132,6 +154,9 @@ func prepareSequence(method string, steps []Step) ([]reply, error) {
 
 func prepareStep(method string, step Step) (reply, error) {
 	switch v := step.(type) {
+	case faultStep:
+		return prepareFault(method, v)
+
 	case Response:
 		return prepareResponse(method, v)
 

@@ -15,8 +15,8 @@ type encodedStep struct {
 
 func (encodedStep) sequenceStep() {}
 
-// Step describes one response in a [Route.Sequence]. Use a [Response] directly
-// or build a step with [Status], [JSON] or [XML].
+// Step describes one outcome in a [Route.Sequence]. Use a [Response] or
+// build a step with [Status], [JSON], [XML], [Disconnect] or [Truncate].
 type Step interface{ sequenceStep() }
 
 // JSON returns an application/json step. [Route.Sequence] encodes body

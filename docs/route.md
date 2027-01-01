@@ -64,4 +64,18 @@ Use statuses from 200 to 599. For HEAD requests and statuses 204, 205 and 304, u
 func (r *Route) Sequence(steps ...Step)
 ```
 
-Supply at least one [Step](step.md). Each match advances the sequence until the final response, which repeats indefinitely. All steps must pass validation before the route is registered. Combining `Sequence` with `FailFirst` fails setup even when the failure count is zero.
+Supply at least one [Step](step.md). Each match advances the sequence until the final step, which repeats indefinitely. All steps must pass validation before the route is registered. Combining `Sequence` with `FailFirst` fails setup even when the failure count is zero.
+
+A single fault repeats on every match. To recover, put a successful response after it.
+
+```go
+srv := mischief.NewServer(t)
+srv.Get("/offline").Sequence(mischief.Disconnect())
+srv.Get("/feed").Sequence(
+	mischief.Disconnect(),
+	mischief.Truncate(200, []byte("abc")),
+	mischief.Status(204),
+)
+```
+
+Every request to `/offline` loses the connection before headers. On `/feed`, the first match disconnects, the second sends a short body and all later matches return 204. Each fault consumes one attempt. Inspection and delay still run before delivery. See [transport failures](step.md#transport-failures) for the client-visible errors.

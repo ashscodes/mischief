@@ -171,8 +171,9 @@ func (r *Route) Inspect(opts InspectOptions) *Route {
 	return r
 }
 
-// Sequence registers an ordered list of responses. Each matching request
-// consumes one step. The final response repeats indefinitely.
+// Sequence registers an ordered list of responses and transport failures. Each
+// matching request consumes one step, including [Disconnect] and [Truncate].
+// The final step repeats indefinitely, even if it is a fault.
 //
 // Sequence requires at least one step and cannot be combined with
 // [Route.FailFirst]. [Route.Delay] applies to every step, including repeats.

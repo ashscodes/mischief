@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,28 +106,15 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !waitForDelay(r.Context(), srv.done, ep.plan.delay) {
 		return
 	}
-
-	for name, values := range result.headers {
-		for _, value := range values {
-			w.Header().Add(name, value)
-		}
-	}
-
-	w.WriteHeader(result.status)
-
-	if len(result.body) > 0 {
-		// A client may disconnect after the attempt has been counted.
-		_, err := w.Write(result.body)
-		if err != nil {
-			return
-		}
-	}
+	deliver(w, result)
 }
 
 // Calls returns the number of requests matched by the registered method and
 // path, or zero for an unknown route. Use the path without a query string.
 // Requests count before inspection and delay, even if the client later cancels
-// them. A counted request may still be undergoing inspection.
+// them. A counted request may still be undergoing inspection. A disconnect or
+// truncated response counts once. Each automatic transport retry that reaches
+// the route counts as another request.
 func (srv *Server) Calls(method, path string) int {
 	srv.mustBeValid()
 	srv.t.Helper()
@@ -141,9 +129,10 @@ func (srv *Server) Calls(method, path string) int {
 	return int(ep.calls.Load())
 }
 
-// Client returns a new HTTP client with no timeout. Clients share the server's
-// transport, but each has its own timeout, redirect policy and cookie jar
-// settings.
+// Client returns a new HTTP client with no timeout. Each client has its own
+// timeout, redirect policy and cookie jar settings. Clients share a transport
+// and can reuse each other's connections. For tests that require a fresh
+// connection per request, use a private transport with DisableKeepAlives set.
 func (srv *Server) Client() *http.Client {
 	srv.mustBeValid()
 	srv.t.Helper()
@@ -254,6 +243,35 @@ func NewServer(t testing.TB) *Server {
 		srv.upstream.Close()
 	})
 	return srv
+}
+
+func deliver(w http.ResponseWriter, result reply) {
+	switch result.fault {
+	case disconnect:
+		// Let net/http abort the request without synthesising an empty 200.
+		panic(http.ErrAbortHandler)
+
+	case truncate:
+		// The client expects one more byte than we will send.
+		w.Header().Set("Content-Length", strconv.FormatInt(int64(len(result.body))+1, 10))
+		w.Header().Set("Connection", "close")
+	}
+
+	for name, values := range result.headers {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
+	}
+
+	w.WriteHeader(result.status)
+
+	if len(result.body) > 0 {
+		// A client may disconnect after the attempt has been counted.
+		_, err := w.Write(result.body)
+		if err != nil {
+			return
+		}
+	}
 }
 
 func validateKey(method, path string) error {

@@ -71,6 +71,8 @@ Read the count with `srv.Calls(http.MethodGet, "/users")`. Use the registered pa
 
 Each match increments the counter **before inspection and delay**. Cancelling a request during the wait still uses its attempt. For example, with `FailFirst(1, 503)`, cancelling the first matched request leaves the next request eligible for the final response. A request cancelled before it reaches the handler consumes nothing.
 
+A [disconnect or truncated response](step.md#transport-failures) counts once even if the client receives no usable response. On a reused connection, Go's transport may automatically retry a replayable request. If that retry reaches the route, it consumes another step. A single `client.Do` can therefore account for two matches and return the recovery response.
+
 Concurrent requests share the same failure count. The order in which the server assigns attempt numbers determines which requests fail, even if the responses arrive in a different order.
 
 ## Observation
@@ -79,7 +81,7 @@ Concurrent requests share the same failure count. The order in which the server 
 func (srv *Server) Observation(method, path string, attempt int) (Observation, bool)
 ```
 
-Enable [Route.Inspect](route.md#inspect) before registration. Use the same method and decoded path for `srv.Observation(method, path, attempt)`. Attempts start at one. Lookup returns false for unknown routes, disabled inspection, attempts outside the configured range and observations that are still pending. Wait for the response before checking an attempt because `Calls` can advance while the body is still arriving. A true result means capture finished. Check the [Observation flags](observation.md) for incomplete data.
+Enable [Route.Inspect](route.md#inspect) before registration. Use the same method and decoded path for `srv.Observation(method, path, attempt)`. Attempts start at one. Lookup returns false for unknown routes, disabled inspection, attempts outside the configured range and observations that are still pending. Because `Calls` can advance while the body is still arriving, check the observation after the response or simulated disconnect. Inspection finishes before Mischief delivers either fault. A true result means capture finished. Check the [Observation flags](observation.md) for incomplete data.
 
 ## Server lifetime
 
@@ -89,4 +91,6 @@ The server allows two seconds to read each request, including headers and body. 
 
 Avoid using cleanup to simulate a specific transport failure because Go may send an empty `200 OK` if a handler returns without writing and the connection remains open.
 
-Each call to `srv.Client()` returns a new `*http.Client` sharing the server's transport. Set a timeout on the client you use. You can also use your own HTTP client with `srv.URL()`.
+Each call to `srv.Client()` returns a new `*http.Client` with its own timeout and redirect settings. Clients share the server's transport, so even a new client can reuse an existing connection. Set a timeout on the client you use.
+
+To observe each fault separately, use `srv.URL()` with a [private transport that disables keep-alives](examples.md#recover-from-transport-failures). Leave the shared transport unchanged.
