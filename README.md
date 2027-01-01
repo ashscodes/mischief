@@ -61,17 +61,18 @@ How much work does the test server do? The table shows how long each operation t
 
 | Operation | Time per operation | Allocations per operation |
 | --- | --: | --: |
-| Choose the next response | 5.41 ns | 0 |
-| Find the matching route | 18.10 ns | 0 |
-| Count a request while others arrive | 72.18 ns | 0 |
-| Write a prepared JSON reply to a test recorder | 383.9 ns | 9 |
-| Send a request and read the reply on the same computer | 37.90 µs | 78 |
+| Choose the next response | 5.45 ns | 0 |
+| Find the matching route | 18.00 ns | 0 |
+| Count a request while others arrive | 70.96 ns | 0 |
+| Write a prepared JSON reply to a test recorder | 419.9 ns | 9 |
+| Send a request and read the reply on the same computer | 38.22 µs | 78 |
 
-Each time is the middle result (median) of five two-second runs on an Apple M1 Pro (darwin/arm64). A microsecond (µs) is 1,000 nanoseconds (ns). Results vary with hardware and Go version.
+Each time is the middle result (median) of five two-second runs using Go 1.27.5 on an Apple M1 Pro (darwin/arm64). A microsecond (µs) is 1,000 nanoseconds (ns). Results vary with hardware and Go version.
 
-To repeat the measurements, run this command from the Mischief repository.
+To record your Go version and repeat the measurements, run these commands from the Mischief repository.
 
 ```sh
+go version
 go test -run '^$' -bench . -benchmem -benchtime=2s -count=5
 ```
 
