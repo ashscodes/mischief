@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 )
 
 const (
@@ -22,7 +21,7 @@ const (
 // Set MaxAttempts and select at least one header or enable body inspection.
 type InspectOptions struct {
 	// BodyBytes limits each body to 0–65536 bytes. Zero disables body
-	// inspection. Reads have a two-second deadline. Mischief reads up to
+	// inspection. Within the server’s request deadline, Mischief reads up to
 	// one extra byte to detect overflow. Truncated or failed reads discard
 	// the partial body and prevent connection reuse.
 	BodyBytes int
@@ -99,21 +98,10 @@ func (in *inspector) capture(w http.ResponseWriter, r *http.Request, n int64) {
 		o.headers[name] = strings.Clone(values[0])
 	}
 
-	if limit := in.opts.BodyBytes; limit > 0 {
-		rc := http.NewResponseController(w)
-		err := rc.SetReadDeadline(time.Now().Add(2 * time.Second))
-		if err != nil {
-			o.BodyReadFailed = true
-		} else {
-			o.readBody(r.Body, limit)
-			// net/http may drain unread bytes even when closing the connection.
-			// Keep the deadline in force unless we reached the end of the body.
-			if o.complete {
-				err = rc.SetReadDeadline(time.Time{})
-			}
-		}
-
-		if !o.complete || err != nil {
+	limit := in.opts.BodyBytes
+	if limit > 0 {
+		o.readBody(r.Body, limit)
+		if !o.complete {
 			w.Header().Set("Connection", "close")
 		}
 	}

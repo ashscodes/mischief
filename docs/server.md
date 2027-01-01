@@ -85,6 +85,8 @@ Enable [Route.Inspect](route.md#inspect) before registration. Use the same metho
 
 `mischief.NewServer(t)` starts an HTTP server on a loopback address and registers cleanup with the test. Cleanup interrupts pending delays before closing the server. Create a fresh server in each subtest to keep counters and observations independent.
 
+The server allows two seconds to read each request, including headers and body. This applies even to unmatched requests and routes without inspection. It bounds how long Go can wait for missing upload bytes during cleanup. Response delays and client timeouts are independent of this read deadline.
+
 Avoid using cleanup to simulate a specific transport failure because Go may send an empty `200 OK` if a handler returns without writing and the connection remains open.
 
 Each call to `srv.Client()` returns a new `*http.Client` sharing the server's transport. Set a timeout on the client you use. You can also use your own HTTP client with `srv.URL()`.

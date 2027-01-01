@@ -87,21 +87,44 @@ func TestConcurrentInspection(t *testing.T) {
 }
 
 func TestInspectionCleanup(t *testing.T) {
+	headers := &mischief.InspectOptions{MaxAttempts: 1, Headers: []string{"X-Test"}}
+	body := &mischief.InspectOptions{MaxAttempts: 1, BodyBytes: 4}
 	for _, tc := range []struct {
 		name, sent        string
+		opts              *mischief.InspectOptions
+		attempt           int
 		truncated, failed bool
 	}{
 		{
-			name:      "truncated",
-			sent:      "abcde",
-			truncated: true,
-			failed:    false,
+			name:    "plain",
+			sent:    "abcde",
+			attempt: 1,
 		},
 		{
-			name:      "timeout",
-			sent:      "abc",
-			truncated: false,
-			failed:    true,
+			name:    "headers",
+			sent:    "abcde",
+			opts:    headers,
+			attempt: 1,
+		},
+		{
+			name:    "past_limit",
+			sent:    "abcde",
+			opts:    body,
+			attempt: 2,
+		},
+		{
+			name:      "truncated",
+			sent:      "abcde",
+			opts:      body,
+			attempt:   1,
+			truncated: true,
+		},
+		{
+			name:    "timeout",
+			sent:    "abc",
+			opts:    body,
+			attempt: 1,
+			failed:  true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,12 +144,26 @@ func TestInspectionCleanup(t *testing.T) {
 			})
 
 			srv := mischief.NewServer(t)
-			srv.Post("/upload").
-				Inspect(mischief.InspectOptions{
-					BodyBytes:   4,
-					MaxAttempts: 1,
-				}).
-				ThenStatus(http.StatusCreated)
+			route := srv.Post("/upload")
+			if tc.opts != nil {
+				route.Inspect(*tc.opts)
+			}
+
+			route.ThenStatus(http.StatusCreated)
+
+			if tc.attempt == 2 {
+				client := srv.Client()
+				client.Timeout = time.Second
+				status, err := sendOrder(client, srv.URL()+"/upload", "fixture", "ok")
+				if err != nil || status != http.StatusCreated {
+					t.Fatal("failed to fill inspection window")
+				}
+
+				o, ok := srv.Observation("POST", "/upload", 1)
+				if !ok || !o.BodyMatches([]byte("ok")) {
+					t.Fatal("first upload was not inspected")
+				}
+			}
 
 			u, err := url.Parse(srv.URL())
 			if err != nil {
@@ -140,7 +177,7 @@ func TestInspectionCleanup(t *testing.T) {
 
 			watchdog = time.AfterFunc(5*time.Second, func() { conn.Close() })
 
-			const request = "POST /upload HTTP/1.1\r\nHost: %s\r\nContent-Length: 100\r\n\r\n%s"
+			const request = "POST /upload HTTP/1.1\r\nHost: %s\r\nContent-Length: 100\r\nX-Test: present\r\n\r\n%s"
 			_, err = fmt.Fprintf(conn, request, u.Host, tc.sent)
 			if err != nil {
 				t.Fatal(err)
@@ -151,20 +188,34 @@ func TestInspectionCleanup(t *testing.T) {
 
 			timeout := time.After(4 * time.Second)
 
+			// Calls advances before capture. Only wait for an observation
+			// when this attempt falls inside the inspection window.
+			wantObservation := tc.opts != nil && tc.attempt <= tc.opts.MaxAttempts
+
+			var o mischief.Observation
+
 			for {
-				o, ok := srv.Observation("POST", "/upload", 1)
-				if ok {
-					if o.BodyTruncated != tc.truncated || o.BodyReadFailed != tc.failed {
-						t.Fatal("unexpected body inspection flags")
+				if srv.Calls("POST", "/upload") == tc.attempt {
+					var ok bool
+					o, ok = srv.Observation("POST", "/upload", tc.attempt)
+					if ok == wantObservation {
+						break
 					}
-					break
 				}
 
 				select {
 				case <-ticker.C:
 				case <-timeout:
-					t.Fatal("inspection did not finish")
+					t.Fatal("upload did not reach the expected attempt or observation")
 				}
+			}
+
+			if o.BodyTruncated != tc.truncated || o.BodyReadFailed != tc.failed {
+				t.Fatal("unexpected body inspection flags")
+			}
+
+			if tc.opts == headers && !o.HeaderMatches("X-Test", "present") {
+				t.Fatal("missing header observation")
 			}
 
 			if tc.truncated {

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type endpoint struct {
@@ -222,10 +223,13 @@ func (srv *Server) URL() string {
 	return srv.upstream.URL
 }
 
-// NewServer starts a server and registers its cleanup with t. Configure routes
-// before sending requests. Subtests sharing a server also share its counters,
-// failure budgets and observations. Cleanup interrupts delays before closing
-// the server. NewServer panics if t is nil.
+// NewServer starts a server and registers its cleanup with t. The server allows
+// two seconds to read each request, including headers and body. This also
+// bounds reads of uninspected bodies during cleanup.
+//
+// Configure routes before sending requests. Subtests share the server's
+// counters, failure budgets and observations. Cleanup interrupts delays before
+// closing the server. NewServer panics if t is nil.
 func NewServer(t testing.TB) *Server {
 	if t == nil {
 		panic("mischief: NewServer requires a non-nil testing.TB")
@@ -239,7 +243,12 @@ func NewServer(t testing.TB) *Server {
 		t:      t,
 	}
 
-	srv.upstream = httptest.NewServer(http.HandlerFunc(srv.serveHTTP))
+	srv.upstream = httptest.NewUnstartedServer(http.HandlerFunc(srv.serveHTTP))
+	srv.upstream.Config.ReadTimeout = 2 * time.Second
+
+	// Keep idle connections independent of the request read timeout.
+	srv.upstream.Config.IdleTimeout = -1
+	srv.upstream.Start()
 	t.Cleanup(func() {
 		close(srv.done)
 		srv.upstream.Close()
