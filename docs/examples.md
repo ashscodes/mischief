@@ -4,7 +4,7 @@
 
 Each example is a complete test file. Use any of them in a package named `users` with [Mischief installed](../README.md#installation). Run `go test -v .` from that directory.
 
-[Retry recovery](#test-a-retrying-client) · [Timeouts](#test-timeouts-and-cancellation) · [Retried POST](#check-a-retried-post) · [Transport failures](#recover-from-transport-failures)
+[Retry recovery](#test-a-retrying-client) · [Timeouts](#test-timeouts-and-cancellation) · [Retried POST](#check-a-retried-post) · [Transport failures](#recover-from-transport-failures) · [Custom sequence](#test-a-custom-response-sequence)
 
 ## Test a retrying client
 
@@ -295,3 +295,63 @@ func faultClient(t *testing.T) *http.Client {
 ```
 
 For a POST that commits before the connection drops, see [TestLostOrderResponse](../response_test.go). The test fixture records the order before handing the request to Mischief. It checks for one commit before retrying, then verifies two requests, one commit and one recognised replay. Both requests must carry the same key and payload. The fixture owns deduplication.
+
+## Test a custom response sequence
+
+Save this as `sequence_test.go`. The first request returns `429` with a custom body and `Retry-After: 5`. Mischief leaves the wait to the client. This test retries immediately to show that the next request advances the [sequence](step.md#response-sequences).
+
+The second and third requests check that the final JSON response repeats without the rate-limit header.
+
+```go
+package users_test
+
+import (
+	"io"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/ashscodes/mischief"
+)
+
+func TestRateLimitRecovery(t *testing.T) {
+	srv := mischief.NewServer(t)
+	srv.Get("/items").Sequence(
+		mischief.Response{
+			Status:  429,
+			Headers: http.Header{"Retry-After": {"5"}},
+			Body:    []byte("slow down"),
+		},
+		mischief.JSON(200, []string{"ready"}),
+	)
+
+	client := srv.Client()
+	client.Timeout = 2 * time.Second
+
+	for i, want := range []struct {
+		status      int
+		retry, body string
+	}{
+		{429, "5", "slow down"},
+		{200, "", `["ready"]`},
+		{200, "", `["ready"]`},
+	} {
+		resp, err := client.Get(srv.URL() + "/items")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if resp.StatusCode != want.status ||
+			resp.Header.Get("Retry-After") != want.retry ||
+			string(data) != want.body {
+			t.Fatalf("unexpected response on attempt %d", i+1)
+		}
+	}
+}
+```

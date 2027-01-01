@@ -19,6 +19,7 @@ Start a local server with `mischief.NewServer(t)`, configure a route, then point
 
 - [Check that a client stops retrying after recovery](examples.md#test-a-retrying-client)
 - [Recover from a disconnect and a truncated body](examples.md#recover-from-transport-failures)
+- [Test a custom response sequence](examples.md#test-a-custom-response-sequence)
 - [Test timeouts and cancellation](examples.md#test-timeouts-and-cancellation)
 - [Verify an idempotency key and body across retries](examples.md#check-a-retried-post)
 - [Return a permanent rate limit](response.md#custom-headers-and-raw-bodies) or [recover after several different failures](step.md#response-sequences)

@@ -69,7 +69,7 @@ go test -run '^$' -bench . -benchmem -benchtime=2s -count=5
 
 ## Documentation
 
-Browse the [API reference](docs/README.md) or try the [runnable examples](docs/examples.md) for retry recovery, timeouts and checking idempotency keys.
+Browse the [API reference](docs/README.md) or try the [runnable examples](docs/examples.md) for retries, timeouts, custom sequences, request inspection and transport failures.
 
 ## License
 
