@@ -13,7 +13,8 @@ type marshalFunc func(any) ([]byte, error)
 
 // Route configures one method and path on a [Server]. Obtain a route through
 // [Server.Handle] or one of its shortcuts. Configure it on the test goroutine.
-// [Route.Delay] and [Route.FailFirst] may appear in either order.
+// Call [Route.Delay], [Route.FailFirst] and [Route.Inspect] at most once
+// each, in any order. [Route.Sequence] cannot follow [Route.FailFirst].
 //
 // Register the route with [Route.Sequence], [Route.ThenStatus], [Route.ThenJSON],
 // [Route.ThenXML] or [Route.ThenResponse]. Registering the same method and path
@@ -24,6 +25,7 @@ type Route struct {
 	delaySet     bool
 	failFirstSet bool
 	finished     bool
+	inspection   *inspector
 	key          routeKey
 	plan         scenario
 }
@@ -81,7 +83,7 @@ func (r *Route) mustBeValid() {
 
 func (r *Route) publish(plan scenario) {
 	r.srv.t.Helper()
-	err := r.srv.register(r.key, plan)
+	err := r.srv.register(r.key, plan, r.inspection)
 	if err != nil {
 		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
 	}
@@ -103,7 +105,7 @@ func (r *Route) thenEncoded(status int, body any, format, contentType string, ma
 }
 
 // Delay waits for d before sending response headers for each matching request,
-// including initial failures.
+// including initial failures. The wait starts after any request inspection.
 //
 // A zero duration is valid. A negative duration or a second call to Delay fails
 // the test.
@@ -140,6 +142,32 @@ func (r *Route) FailFirst(n, status int) *Route {
 
 	r.failFirstSet = true
 	r.plan.failCount, r.plan.failStatus = n, status
+	return r
+}
+
+// Inspect records selected request data for [Server.Observation]. It copies the
+// header names during setup. Routes omit request history by default.
+//
+// Call Inspect once before [Route.Sequence] or a Then method. Invalid options,
+// repeated calls and calls after registration fail the test.
+func (r *Route) Inspect(opts InspectOptions) *Route {
+	r.mustBeValid()
+	r.srv.t.Helper()
+
+	switch {
+	case r.finished:
+		r.srv.t.Fatalf("%s %s: route already finished", r.key.method, r.key.path)
+
+	case r.inspection != nil:
+		r.srv.t.Fatalf("%s %s: inspection already set", r.key.method, r.key.path)
+	}
+
+	in, err := newInspector(opts)
+	if err != nil {
+		r.srv.t.Fatalf("%s %s: %v", r.key.method, r.key.path, err)
+	}
+
+	r.inspection = in
 	return r
 }
 

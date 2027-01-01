@@ -34,6 +34,7 @@ func TestInvalidReceivers(t *testing.T) {
 		check(name+"/Get", serverMsg, func() { srv.Get("/") })
 		check(name+"/Post", serverMsg, func() { srv.Post("/") })
 		check(name+"/Handle", serverMsg, func() { srv.Handle("PUT", "/") })
+		check(name+"/Observation", serverMsg, func() { srv.Observation("GET", "/", 1) })
 		check(name+"/Calls", serverMsg, func() { srv.Calls("GET", "/") })
 		check(name+"/Client", serverMsg, func() { srv.Client() })
 		check(name+"/URL", serverMsg, func() { srv.URL() })
@@ -52,6 +53,7 @@ func TestInvalidReceivers(t *testing.T) {
 			r.ThenResponse(mischief.Response{Status: 200})
 		})
 		check(name+"/ThenStatus", routeMsg, func() { r.ThenStatus(200) })
+		check(name+"/Inspect", routeMsg, func() { r.Inspect(mischief.InspectOptions{}) })
 		check(name+"/Delay", routeMsg, func() { r.Delay(0) })
 		check(name+"/Sequence", routeMsg, func() { r.Sequence(mischief.Status(200)) })
 	}

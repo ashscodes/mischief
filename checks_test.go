@@ -66,6 +66,49 @@ func TestHeaderDiagnostic(t *testing.T) {
 	}
 }
 
+func TestInspectionSetup(t *testing.T) {
+	owner := &setupFailure{TB: t}
+	srv := NewServer(owner)
+
+	r := srv.Post("/orders")
+	opts := InspectOptions{MaxAttempts: 1, BodyBytes: 4}
+
+	expectSetupFailure(t,
+		owner,
+		"POST /orders: invalid inspection header",
+		func() {
+			r.Inspect(InspectOptions{
+				Headers:     []string{errFixture.Error() + "\n"},
+				MaxAttempts: 1,
+			})
+		})
+
+	if srv.lookup(r.key) != nil || r.inspection != nil {
+		t.Fatal("invalid setup changed route")
+	}
+
+	r.Inspect(opts)
+	expectSetupFailure(t,
+		owner,
+		"POST /orders: inspection already set",
+		func() {
+			r.Inspect(opts)
+		})
+
+	r.ThenStatus(201)
+	expectSetupFailure(t,
+		owner,
+		"POST /orders: route already finished",
+		func() {
+			r.Inspect(opts)
+		})
+
+	srv.Post("/plain").ThenStatus(201)
+	if srv.lookup(routeKey{"POST", "/plain"}).inspection != nil {
+		t.Fatal("plain route retains history")
+	}
+}
+
 func TestInvalidResponse(t *testing.T) {
 	owner := &setupFailure{TB: t}
 	srv := NewServer(owner)

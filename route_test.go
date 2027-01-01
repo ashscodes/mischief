@@ -31,7 +31,7 @@ func TestInvalidSetup(t *testing.T) {
 		"informational":      r.checkFinal(199, false),
 		"no content":         r.checkFinal(204, true),
 		"finished":           (&Route{finished: true}).checkFinal(200, false),
-		"duplicate route":    srv.register(key, scenario{}),
+		"duplicate route":    srv.register(key, scenario{}, nil),
 		"empty method":       validateKey("", "/"),
 		"relative path":      validateKey("GET", "users"),
 		"fragment":           validateKey("GET", "/users#name"),

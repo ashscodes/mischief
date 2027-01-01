@@ -7,7 +7,8 @@
 //	srv.Get("/users").FailFirst(2, 503).ThenJSON(200, []string{"John"})
 //
 // Point the client under test at [Server.URL] and use [Server.Calls] to check
-// how many requests it made.
+// how many requests it made. Enable [Route.Inspect] to compare headers and
+// bodies across attempts with [Server.Observation].
 package mischief
 
 import (
@@ -21,8 +22,9 @@ import (
 )
 
 type endpoint struct {
-	calls atomic.Int64
-	plan  scenario
+	calls      atomic.Int64
+	inspection *inspector
+	plan       scenario
 }
 
 type routeKey struct {
@@ -68,7 +70,7 @@ func (srv *Server) mustBeValid() {
 	}
 }
 
-func (srv *Server) register(key routeKey, plan scenario) error {
+func (srv *Server) register(key routeKey, plan scenario, inspection *inspector) error {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	if srv.routes[key] != nil {
@@ -76,7 +78,8 @@ func (srv *Server) register(key routeKey, plan scenario) error {
 	}
 
 	srv.routes[key] = &endpoint{
-		plan: plan,
+		inspection: inspection,
+		plan:       plan,
 	}
 	return nil
 }
@@ -94,6 +97,10 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	attempt := ep.calls.Add(1)
 	result := ep.plan.response(attempt)
+	if ep.inspection != nil {
+		ep.inspection.capture(w, r, attempt)
+	}
+
 	if !waitForDelay(r.Context(), srv.done, ep.plan.delay) {
 		return
 	}
@@ -117,7 +124,8 @@ func (srv *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Calls returns the number of requests matched by the registered method and
 // path, or zero for an unknown route. Use the path without a query string.
-// Requests count before any delay, even if the client later cancels them.
+// Requests count before inspection and delay, even if the client later cancels
+// them. A counted request may still be undergoing inspection.
 func (srv *Server) Calls(method, path string) int {
 	srv.mustBeValid()
 	srv.t.Helper()
@@ -172,6 +180,26 @@ func (srv *Server) Handle(method, path string) *Route {
 	return srv.handle(method, path)
 }
 
+// Observation looks up a one-based attempt using the same method and decoded
+// path as [Server.Calls]. Attempt numbers follow counter order, even when
+// concurrent requests finish out of order.
+//
+// It returns false for unknown routes, disabled inspection, attempts outside
+// the configured window and captures that have yet to finish. A true result
+// means inspection finished. Check the observation flags for incomplete data.
+func (srv *Server) Observation(method, path string, attempt int) (Observation, bool) {
+	srv.mustBeValid()
+	ep := srv.lookup(routeKey{
+		method: method,
+		path:   path,
+	})
+
+	if ep == nil || ep.inspection == nil {
+		return Observation{}, false
+	}
+	return ep.inspection.get(int64(attempt))
+}
+
 // Post starts a POST route for path. See [Server.Handle] for matching rules.
 func (srv *Server) Post(path string) *Route {
 	srv.mustBeValid()
@@ -195,9 +223,9 @@ func (srv *Server) URL() string {
 }
 
 // NewServer starts a server and registers its cleanup with t. Configure routes
-// before sending requests. Subtests sharing a server also share its counters
-// and failure budgets. Cleanup interrupts pending delays before closing the
-// server. NewServer panics if t is nil.
+// before sending requests. Subtests sharing a server also share its counters,
+// failure budgets and observations. Cleanup interrupts delays before closing
+// the server. NewServer panics if t is nil.
 func NewServer(t testing.TB) *Server {
 	if t == nil {
 		panic("mischief: NewServer requires a non-nil testing.TB")
