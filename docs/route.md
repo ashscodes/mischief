@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Quick start](../README.md#quick-start)
 
-A `Route` configures one method and path on a [Server](server.md). Start it with `Handle`, `Get`, `Post`, `Put` or `Delete`. Configure it on the test goroutine. Do not copy it or reuse it after registration.
+A `Route` tells the [Server](server.md) how to answer one kind of request. For example, `GET /users` asks for the list of users. You can make the first two requests fail and let the third one succeed.
 
 ```go
 srv := mischief.NewServer(t)
@@ -12,9 +12,15 @@ srv.Get("/users").
 	ThenJSON(http.StatusOK, []string{"John"})
 ```
 
-Each request waits 50 ms. The first two receive an empty 503. The third and later requests receive a JSON array.
+Every request waits 50 milliseconds. The first two get `503 Service Unavailable` with an empty body. The third and every later request get `200 OK` with the JSON list `["John"]`.
 
-Call `Delay`, `FailFirst` and `Inspect` at most once each, in any order. Each returns the same route. Finish with one `Then` method or `Sequence`. An unfinished route registers nothing. Duplicate registrations and invalid settings fail the test during setup.
+Set up the route in the test itself, before starting any other work that sends requests.
+
+1. **Choose the request.** Start with `Get`, `Post`, `Put`, `Delete` or `Handle`.
+2. **Choose any extra behaviour.** Call `Delay`, `FailFirst` and `Inspect` at most once each, in any order. Each gives you back the same route.
+3. **Finish the route.** Call one `Then` method or `Sequence`. Until then the server has no instructions for that route.
+
+Keep the original route and use it only during setup. Do not copy the route or reuse it after setup. Setting up the same method and path twice fails the test.
 
 ## Delay
 
@@ -22,7 +28,9 @@ Call `Delay`, `FailFirst` and `Inspect` at most once each, in any order. Each re
 func (r *Route) Delay(d time.Duration) *Route
 ```
 
-Wait after inspection and before sending final response headers or triggering a fault on each attempt, including repeated steps. Zero skips the wait. Negative durations fail setup. Cancelling a request during the delay consumes its attempt. See [timeouts and cancellation](examples.md#test-timeouts-and-cancellation).
+`Delay` makes every reply take longer, even when the server returns an error or drops the connection. The wait starts after the server checks the request and ends before it sends the final response headers or breaks the connection.
+
+Zero skips the wait. A negative delay fails the test. Cancelling during a delay still counts as an attempt. See [timeouts and cancellation](examples.md#test-timeouts-and-cancellation).
 
 ## FailFirst
 
@@ -30,7 +38,9 @@ Wait after inspection and before sending final response headers or triggering a 
 func (r *Route) FailFirst(n, status int) *Route
 ```
 
-Return an empty error response for the first `n` matches. Use a non-negative count and a status from 400 to 599. Zero skips the failures. All callers share the same count. Finish with a `Then` method for every subsequent response.
+Use `FailFirst` when you want the same error several times. Choose how many requests should fail (`n`) and an error code from 400 to 599. Those requests get that code with an empty body. Finish with a `Then` method to choose what happens next.
+
+All clients share the same count. With `FailFirst(2, 503)`, two different clients could each see one error. Zero skips the errors. A negative count or an invalid status fails the test.
 
 ## Inspect
 
@@ -38,7 +48,7 @@ Return an empty error response for the first `n` matches. Use a non-negative cou
 func (r *Route) Inspect(opts InspectOptions) *Route
 ```
 
-Record selected request data for the first few attempts. This works with both `FailFirst` and `Sequence`. See [InspectOptions](inspect-options.md) for limits and [Server.Observation](server.md#observation) for lookup.
+Use `Inspect` to check what the client sent, for example whether it used the same order number twice. Choose what to keep with [InspectOptions](inspect-options.md). Read the result for each attempt with [Server.Observation](server.md#observation). This works with both `FailFirst` and `Sequence`.
 
 ## Repeating responses
 
@@ -49,14 +59,16 @@ func (r *Route) ThenStatus(status int)
 func (r *Route) ThenXML(status int, body any)
 ```
 
-| Method | Response |
-| --- | --- |
-| `ThenJSON` | `application/json` encoded once with `json.Marshal`. A nil body encodes as `null`. |
-| `ThenResponse` | A [Response](response.md) with custom headers and raw bytes copied during setup. |
-| `ThenStatus` | Empty body. Use `ThenStatus(503)` for a permanent outage. |
-| `ThenXML` | `application/xml` encoded once with `xml.Marshal` without an XML declaration. |
+The server repeats the reply you choose here once any initial failures are over. JSON and XML are two formats for sending structured data such as a user profile.
 
-Use statuses from 200 to 599. For HEAD requests and statuses 204, 205 and 304, use `ThenStatus` or `ThenResponse` with an empty body. Encoding errors fail setup.
+| Method | What the client receives |
+| --- | --- |
+| `ThenJSON` | JSON (`application/json`). The server uses `json.Marshal` once during setup. A nil body becomes `null`. |
+| `ThenResponse` | The [status, headers and exact body](response.md) you supply. The server copies them during setup. |
+| `ThenStatus` | A status code with an empty body. Use `ThenStatus(503)` for a service that stays unavailable. |
+| `ThenXML` | XML (`application/xml`). The server uses `xml.Marshal` once during setup and leaves out the XML declaration. |
+
+Choose a status from 200 to 599. A HEAD request asks for just the headers. Statuses 204, 205 and 304 also require an empty body. In those cases use `ThenStatus` or `ThenResponse` with no body. If Go cannot convert a value to JSON or XML, the test fails during setup.
 
 ## Sequence
 
@@ -64,9 +76,11 @@ Use statuses from 200 to 599. For HEAD requests and statuses 204, 205 and 304, u
 func (r *Route) Sequence(steps ...Step)
 ```
 
-Supply at least one [Step](step.md). Each match advances the sequence until the final step, which repeats indefinitely. All steps must pass validation before the route is registered. Combining `Sequence` with `FailFirst` fails setup even when the failure count is zero.
+Use `Sequence` when you want different results on successive attempts. Supply at least one [Step](step.md). The last step repeats for all later requests. The server checks every step before accepting the route. If any step is invalid, the whole setup fails.
 
-A single fault repeats on every match. To recover, put a successful response after it.
+Choose either `Sequence` or `FailFirst`. Combining them fails the test even if the failure count is zero.
+
+What if a connection drops? A single `Disconnect` step drops every connection. To simulate a service that recovers, add a successful reply at the end.
 
 ```go
 srv := mischief.NewServer(t)
@@ -78,4 +92,6 @@ srv.Get("/feed").Sequence(
 )
 ```
 
-Every request to `/offline` loses the connection before final response headers. On `/feed`, the first match disconnects, the second sends a short body and all later matches return 204. Each fault consumes one attempt. Inspection and delay still run before delivery. See [transport failures](step.md#transport-failures) for the client-visible errors.
+On `/offline`, the server always closes the connection before sending final response headers. On `/feed`, the client gets no final reply on the first attempt, part of the reply on the second and `204 No Content` from the third attempt onwards.
+
+The server counts each attempt, checks any request data you selected and waits for any delay before carrying out the step. See [transport failures](step.md#transport-failures) for the errors the client sees.

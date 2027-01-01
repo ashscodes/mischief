@@ -27,7 +27,8 @@ func TestLostOrderResponse(t *testing.T) {
 			Disconnect(),
 			Status(201))
 
-	// This test-only handler models the order service. It owns the side effect.
+	// The test service records orders so we can count orders separately from
+	// requests.
 	var mu sync.Mutex
 	seen := make(map[string]bool)
 	commits, replays := 0, 0
@@ -49,7 +50,8 @@ func TestLostOrderResponse(t *testing.T) {
 		}
 		mu.Unlock()
 
-		// The first commit already happened when the response disappears.
+		// The service has saved the order before Mischief drops the first
+		// reply.
 		srv.serveHTTP(w, r)
 	}))
 

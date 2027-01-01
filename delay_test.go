@@ -11,7 +11,8 @@ import (
 
 func TestCancelledAttemptCounts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// Exercise the real handler without opening a socket.
+		// Call the server directly so the test can control time without network
+		// traffic.
 		srv := &Server{
 			done:   make(chan struct{}),
 			routes: make(map[routeKey]*endpoint),
@@ -25,7 +26,7 @@ func TestCancelledAttemptCounts(t *testing.T) {
 
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/users", nil)
 		rec := httptest.NewRecorder()
-		rec.Code = 0 // Detect any explicit write.
+		rec.Code = 0 // Zero means the server has yet to send a status.
 		finished := make(chan struct{})
 
 		go func() {
@@ -268,7 +269,7 @@ func TestWaitForDelay(t *testing.T) {
 				case <-result:
 					t.Fatal("wait ended early")
 				default:
-					// expected, do nothing
+					// The timer still has one nanosecond left.
 				}
 
 				switch event {

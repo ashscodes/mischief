@@ -130,7 +130,8 @@ func TestInspectionCleanup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Register first so the client stays open through server cleanup.
+			// Go runs cleanup functions in reverse order. Keep the client open
+			// until the server has finished shutting down.
 			var conn net.Conn
 			var watchdog *time.Timer
 			t.Cleanup(func() {
@@ -188,8 +189,8 @@ func TestInspectionCleanup(t *testing.T) {
 
 			timeout := time.After(4 * time.Second)
 
-			// Calls advances before capture. Only wait for an observation
-			// when this attempt falls inside the inspection window.
+			// The server counts a request before it finishes reading it. Only
+			// wait for saved data if the server should record this attempt.
 			wantObservation := tc.opts != nil && tc.attempt <= tc.opts.MaxAttempts
 
 			var o mischief.Observation

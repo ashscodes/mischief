@@ -11,14 +11,18 @@ import (
 
 type marshalFunc func(any) ([]byte, error)
 
-// Route configures one method and path on a [Server]. Obtain a route through
-// [Server.Handle] or one of its shortcuts. Configure it on the test goroutine.
-// Call [Route.Delay], [Route.FailFirst] and [Route.Inspect] at most once
-// each, in any order. [Route.Sequence] cannot follow [Route.FailFirst].
+// Route tells the server how to handle requests for one method and path, such
+// as GET /users. Start with [Server.Handle] or a shortcut such as [Server.Get].
+// Set up the route in the test's own goroutine before sending requests.
 //
-// Register the route with [Route.Sequence], [Route.ThenStatus], [Route.ThenJSON],
-// [Route.ThenXML] or [Route.ThenResponse]. Registering the same method and path
-// twice fails the test. Do not copy a Route or reuse it after registration.
+// You can call [Route.Delay], [Route.FailFirst] and [Route.Inspect] once each
+// in any order. Finish with [Route.ThenStatus], [Route.ThenJSON],
+// [Route.ThenXML], [Route.ThenResponse] or [Route.Sequence]. Choose either
+// FailFirst or Sequence.
+//
+// The server only starts matching the route once you finish setup. Setting up
+// the same method and path twice fails the test. Do not copy a Route or reuse
+// it after setup.
 type Route struct {
 	srv *Server
 
@@ -104,12 +108,12 @@ func (r *Route) thenEncoded(status int, body any, format, contentType string, ma
 	r.finish(final)
 }
 
-// Delay waits for d after request inspection and before sending final response
-// headers or triggering a fault. It applies to every match, including initial
-// failures.
+// Delay makes the server wait for d on every matching request, including
+// failures. The wait starts after inspection and ends before the server sends
+// final response headers or simulates a connection failure.
 //
-// A zero duration is valid. A negative duration or a second call to Delay fails
-// the test.
+// Zero skips the wait. A negative duration or a second call to Delay fails the
+// test.
 func (r *Route) Delay(d time.Duration) *Route {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -124,14 +128,14 @@ func (r *Route) Delay(d time.Duration) *Route {
 	return r
 }
 
-// FailFirst makes the first n matching requests return status with an empty
-// body. Later requests receive the response configured by [Route.ThenStatus],
-// [Route.ThenJSON], [Route.ThenXML] or [Route.ThenResponse]. Concurrent callers
-// share the same failure count.
+// FailFirst makes the first n requests return the given error status with an
+// empty body. A Then method sets the response for all later requests. All
+// clients share the same count. For example, FailFirst(2, 503) gives the first
+// two requests a 503, even if they come from different clients.
 //
-// A negative count, a status outside 400–599 or a second call to FailFirst
-// fails the test. A count of zero skips the initial failures. Calling
-// [Route.Sequence] after FailFirst fails the test even when n is zero.
+// Use a status from 400 to 599. A negative count, an invalid status or a second
+// call fails the test. Zero skips the failures. You cannot combine FailFirst
+// with [Route.Sequence], even when n is zero.
 func (r *Route) FailFirst(n, status int) *Route {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -146,11 +150,13 @@ func (r *Route) FailFirst(n, status int) *Route {
 	return r
 }
 
-// Inspect records selected request data for [Server.Observation]. It copies the
-// header names during setup. Routes omit request history by default.
+// Inspect tells the server which parts of a request to save so you can check
+// them later with [Server.Observation]. By default the server counts requests
+// without keeping their contents.
 //
-// Call Inspect once before [Route.Sequence] or a Then method. Invalid options,
-// repeated calls and calls after registration fail the test.
+// Inspect copies the header names when you call it. Call it once before
+// [Route.Sequence] or a Then method. Invalid options, repeated calls and calls
+// after setup fail the test.
 func (r *Route) Inspect(opts InspectOptions) *Route {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -172,17 +178,17 @@ func (r *Route) Inspect(opts InspectOptions) *Route {
 	return r
 }
 
-// Sequence registers an ordered list of responses and transport failures. Each
-// matching request consumes one step, including [Disconnect] and [Truncate].
-// The final step repeats indefinitely, even if it is a fault.
+// Sequence tells the server what to do on each successive request. The first
+// request gets the first step, the second gets the next, and so on. The last
+// step repeats, even when it is [Disconnect] or [Truncate].
 //
-// Sequence requires at least one step and cannot be combined with
-// [Route.FailFirst]. [Route.Delay] applies to every step, including repeats.
-// Sequence prepares all steps before registering the route. If any step is
-// invalid, setup fails without registering a partial sequence.
+// All clients share the sequence. Once the server counts a request, it uses
+// that step even if the client cancels. [Route.Delay] applies to every step,
+// including repeats.
 //
-// Concurrent callers share the same sequence. A request cancelled after its
-// attempt has been reserved still consumes that step.
+// Supply at least one step. Combining Sequence with [Route.FailFirst] fails the
+// test. The server checks all steps before adding the route. If any step is
+// invalid, it leaves the whole route out and fails the test.
 func (r *Route) Sequence(steps ...Step) {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -204,9 +210,13 @@ func (r *Route) Sequence(steps ...Step) {
 	r.publish(plan)
 }
 
-// ThenJSON registers a repeating application/json response. It encodes body
-// once with [json.Marshal] during setup. HEAD and statuses 204, 205 and 304
-// cannot carry an encoded response.
+// ThenJSON sets the reply to a JSON document with the given status and the
+// content type application/json. It converts body once during setup with
+// [json.Marshal] and reuses the result.
+//
+// Use a status from 200 to 599. HEAD requests and statuses 204, 205 and 304
+// cannot carry a JSON body. Invalid settings or a conversion error fail the
+// test.
 func (r *Route) ThenJSON(status int, body any) {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -214,12 +224,14 @@ func (r *Route) ThenJSON(status int, body any) {
 	r.thenEncoded(status, body, "JSON", "application/json", json.Marshal)
 }
 
-// ThenResponse registers a repeating response and copies its headers and body.
-// The status must be between 200 and 599. HEAD, 204, 205 and 304 require an
-// empty body. Set Content-Type explicitly when the exact value matters. Use one
-// spelling per header. Invalid headers and the transport-managed fields
-// Content-Length, Transfer-Encoding, Connection, Trailer and Upgrade fail the
-// test during setup.
+// ThenResponse sets the reply to a copy of resp, including its headers and
+// body. Use a status from 200 to 599. Leave the body empty for HEAD requests
+// and statuses 204, 205 and 304.
+//
+// Set Content-Type if the client expects a particular format. Use one spelling
+// for each header name. Go manages Content-Length, Transfer-Encoding,
+// Connection, Trailer and Upgrade. Setting these headers or supplying an
+// invalid response fails the test.
 func (r *Route) ThenResponse(resp Response) {
 	r.mustBeValid()
 	r.srv.t.Helper()
@@ -234,17 +246,21 @@ func (r *Route) ThenResponse(resp Response) {
 	r.finish(final)
 }
 
-// ThenStatus registers a repeating response with the given status and an empty
-// body. A status outside 200–599 fails the test.
+// ThenStatus sets the reply to the given HTTP status with an empty body. A
+// status below 200 or above 599 fails the test.
 func (r *Route) ThenStatus(status int) {
 	r.mustBeValid()
 	r.srv.t.Helper()
 	r.ThenResponse(Response{Status: status})
 }
 
-// ThenXML registers a repeating application/xml response. It encodes body once
-// with [xml.Marshal] without adding an XML declaration. HEAD and statuses 204,
-// 205 and 304 cannot carry an encoded response.
+// ThenXML sets the reply to an XML document with the given status and the
+// content type application/xml. It converts body once with [xml.Marshal] and
+// reuses the result without adding an XML declaration.
+//
+// Use a status from 200 to 599. HEAD requests and statuses 204, 205 and 304
+// cannot carry an XML body. Invalid settings or a conversion error fail the
+// test.
 func (r *Route) ThenXML(status int, body any) {
 	r.mustBeValid()
 	r.srv.t.Helper()

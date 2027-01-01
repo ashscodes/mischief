@@ -10,19 +10,21 @@ import (
 	"time"
 )
 
-// Response describes a fixed HTTP response for [Route.ThenResponse] or a
-// step in [Route.Sequence]. Both methods copy Body and Headers at registration.
-// You can reuse or modify the originals after the method returns.
+// Response lets you choose the status, headers and exact bytes the server
+// sends. Use it with [Route.ThenResponse] or as a step in [Route.Sequence].
+// Both methods copy the headers and body so you can change the originals
+// afterwards.
 type Response struct {
-	// Body contains optional raw bytes. Leave it empty for HEAD requests and
-	// statuses 204, 205 and 304.
+	// Body holds the contents of the reply. Leave it empty for HEAD requests
+	// and statuses 204, 205 and 304.
 	Body []byte
 
-	// Headers contains optional response headers. Use one key per header and a
-	// slice for repeated values.
+	// Headers adds details such as the format of the reply. To send several
+	// values for one header, list them under the same name.
 	Headers http.Header
 
-	// Status is required and must be between 200 and 599 inclusive.
+	// Status is the required HTTP status code, such as 200 for success. Choose
+	// a value from 200 to 599.
 	Status int
 }
 
@@ -195,10 +197,10 @@ func validHeaderName(name string) bool {
 		case 'a' <= c && c <= 'z',
 			'A' <= c && c <= 'Z',
 			'0' <= c && c <= '9':
-			// valid character, do nothing
+			// Header names can contain letters and digits.
 
 		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
-			// valid character, do nothing
+			// HTTP also allows these punctuation marks in header names.
 
 		default:
 			return false

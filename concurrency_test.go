@@ -97,7 +97,8 @@ func TestConcurrentBudget(t *testing.T) {
 		counts[res.status]++
 	}
 
-	// expected 7 failures and 93 successes for /users
+	// All 100 requests share the same seven failures, regardless of arrival
+	// order.
 	if counts[503] != 7 || counts[200] != 93 {
 		t.Errorf("users statuses = %v", counts)
 	}

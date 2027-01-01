@@ -2,7 +2,9 @@
 
 [Documentation](README.md) · [Quick start](../README.md#quick-start)
 
-A `Step` describes one response or transport failure in [Route.Sequence](route.md#sequence). Use the package helpers or supply a [Response](response.md) value or a non-nil `*Response`. Nil steps fail setup.
+A `Step` tells the server what to do on one request. For example, it can reply “try again later”, send a list of users or close the connection. Put steps in the order you want them to happen with [Route.Sequence](route.md#sequence).
+
+To create a step, use one of the functions below or supply a [Response](response.md) with your own headers and body. A pointer to a response (`*Response`) also works. A missing step (`nil`) fails the test during setup.
 
 ```go
 func Status(status int) Response
@@ -10,11 +12,13 @@ func JSON(status int, body any) Step
 func XML(status int, body any) Step
 ```
 
-`Status` creates an empty response. `JSON` and `XML` use the same encoding rules as [ThenJSON and ThenXML](route.md#repeating-responses). Response statuses must be between 200 and 599. For a HEAD response or status 204, 205 or 304, use `Status` or a `Response` with an empty body.
+`Status` sends a status code with no body. `JSON` and `XML` turn the value you give them into a reply using the same rules as [ThenJSON and ThenXML](route.md#repeating-responses).
+
+Use a status from 200 to 599. HEAD requests and statuses 204, 205 and 304 require an empty body. Use `Status` or a `Response` with no body for those cases.
 
 ## Response sequences
 
-Use `Sequence` when the response changes between attempts. This route rate-limits the first request, reports a temporary outage on the second and serves users from the third request onwards.
+Suppose a service asks an app to slow down, then reports that it’s temporarily unavailable. What should the app see if it tries a third time? This example sends the list of users on the third request and every request after that.
 
 ```go
 srv := mischief.NewServer(t)
@@ -29,17 +33,17 @@ srv.Get("/users").Sequence(
 )
 ```
 
-| Request         | Status | Retry-After | Body        |
-| --------------- | ------ | ----------- | ----------- |
-| First           | 429    | 5           | `slow down` |
-| Second          | 503    | Absent      | Empty       |
-| Third and later | 200    | Absent      | `["John"]`  |
+| Request | What the status means | How long the server asks the client to wait | Body |
+| --- | --- | --- | --- |
+| First | 429 · Too many requests | 5 seconds | `slow down` |
+| Second | 503 · Service unavailable | No suggestion | Empty |
+| Third and later | 200 · Success | No suggestion | `["John"]` |
 
-**Requests advance the sequence.** The second request gets `503` even if it arrives immediately. Waiting five seconds alone doesn't advance the sequence. The client decides whether to honour `Retry-After`.
+**Each request moves the sequence forward.** The client decides whether to follow the `Retry-After` instruction. It gets 503 on the second request whether it waits five seconds or tries again immediately.
 
-Mix response steps and transport failures in any order. When you call `Sequence`, Mischief validates every step, copies raw headers and bodies, and encodes JSON and XML once per step. You can change the source data after registration returns.
+You can mix replies and broken connections in the same sequence. During setup, Mischief checks each step, copies headers and body bytes, and converts JSON and XML values once. After `Sequence` returns, you can change the original data without affecting the replies.
 
-`Delay` applies to every step, including repeats. Concurrent callers share one sequence. The server assigns steps in the order it counts requests, so cancelling a request during the delay still consumes its step. See [sequence_http_test.go](../sequence_http_test.go) for examples of recovery, mixed formats and concurrent requests.
+All clients share the same sequence. The server chooses a step when it counts the request. If you set a `Delay`, the wait applies to every step, including repeats. Cancelling during that wait still uses the step. See [sequence_http_test.go](../sequence_http_test.go) for examples where several requests arrive together.
 
 ## Transport failures
 
@@ -48,16 +52,18 @@ func Disconnect() Step
 func Truncate(status int, prefix []byte) Step
 ```
 
-Both faults close the loopback HTTP/1.1 connection. Choose the failure according to where you want the client to encounter it.
+A service might reply with an error like 503, or the connection itself might fail. A connection problem is called a **transport failure**. Mischief can close the local HTTP/1.1 connection at two points. The difference matters because a client can receive a success code and still lose part of the reply.
 
-| Step | What the server sends | What the client observes on a fresh connection |
+| Step | What happens | What to check on a fresh connection |
 | --- | --- | --- |
-| `Disconnect()` | Closes before final response headers | `client.Get` returns a nil response and a transport error. |
-| `Truncate(200, []byte("abc"))` | Status 200, `Content-Length: 4` and three bytes | `client.Get` succeeds. `io.ReadAll(resp.Body)` returns `abc` and `io.ErrUnexpectedEOF`. |
-| `Truncate(200, nil)` | Status 200, `Content-Length: 1` and zero bytes | Reading the body returns no bytes and `io.ErrUnexpectedEOF`. |
+| `Disconnect()` | The connection closes before the server sends final response headers. | `client.Get` returns an error and no response (`nil`). |
+| `Truncate(200, []byte("abc"))` | The server reports success and says four bytes are coming, but sends only three. | `client.Get` succeeds. Reading the body with `io.ReadAll` gives you `abc` and `io.ErrUnexpectedEOF`. |
+| `Truncate(200, nil)` | The server reports success and promises one byte, then sends none. | Reading the body gives you no bytes and `io.ErrUnexpectedEOF`. |
 
-When a client sends `Expect: 100-continue`, Go may send an informational `100 Continue` as inspection starts reading the request body. Mischief can still capture the body before `Disconnect()` closes the connection without sending a final response.
+**Why might you see `100 Continue` before a disconnect?** A client can send `Expect: 100-continue` to ask whether it should go ahead with an upload. When Mischief starts reading the body for inspection, Go may first reply `100 Continue`. That gives the client permission to send the data. Mischief can then save it and close the connection before sending a final reply.
 
-`Truncate` takes the bytes to send. Mischief advertises one additional byte and copies the prefix when `Sequence` registers the route. You can change the original slice after registration. Truncation requires a body, so HEAD and statuses 204, 205 and 304 fail setup even with a nil prefix.
+The `prefix` in `Truncate` is the part of the reply that reaches the client. The server sets `Content-Length` to one byte more than that. Go reports `io.ErrUnexpectedEOF` when the connection ends before all the promised bytes arrive.
 
-A final fault repeats until the server closes. For recovery, follow it with another step. See [Recover from transport failures](examples.md#recover-from-transport-failures) for a runnable test that checks both error paths and the subsequent response.
+`Sequence` copies the prefix during setup. You can change the original bytes afterwards. A truncated reply needs a body, so HEAD and statuses 204, 205 and 304 fail setup even with an empty prefix.
+
+If the last step breaks the connection, the same thing happens on every later attempt. To test recovery, add a successful reply after it. [Recover from transport failures](examples.md#recover-from-transport-failures) shows how to check both failures and the next successful request.

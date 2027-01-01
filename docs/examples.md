@@ -2,13 +2,15 @@
 
 [Documentation](README.md) · [Quick start](../README.md#quick-start)
 
-Each example is a complete test file. Use any of them in a package named `users` with [Mischief installed](../README.md#installation). Run `go test -v .` from that directory.
+Each example describes a problem, then shows a test that checks how the client handles it. To run one, [install Mischief](../README.md#installation), save the code in a Go package named `users` and run `go test -v .` in that directory. You can also put all five files in the same package.
 
 [Retry recovery](#test-a-retrying-client) · [Timeouts](#test-timeouts-and-cancellation) · [Retried POST](#check-a-retried-post) · [Transport failures](#recover-from-transport-failures) · [Custom sequence](#test-a-custom-response-sequence)
 
 ## Test a retrying client
 
-Save this example as `users_test.go` in a package named `users` and run `go test -v .`. The client has four attempts available and should stop after three.
+How do you know the client stops trying once it gets an answer? Give it four chances to fetch the list of users. The server reports that it’s unavailable for the first two requests and sends the list on the third. The test checks the list and the request count, so an unnecessary fourth request would fail the test.
+
+Save this as `users_test.go`.
 
 ```go
 package users_test
@@ -72,11 +74,11 @@ func fetchUsers(client *http.Client, url string, attempts int) ([]string, error)
 }
 ```
 
-For a client you already have, point its base URL at `srv.URL()` and call it in place of `fetchUsers`. See [retry_test.go](../retry_test.go) for a test that runs out of attempts before the server recovers.
+To test your own client, give it `srv.URL()` as the service address and call it in place of `fetchUsers`. This example only retries a `503` response. [TestUsersExhaustBudget](../retry_test.go) shows what happens when the client uses all its attempts before the server recovers.
 
 ## Test timeouts and cancellation
 
-Give the client a shorter deadline than the server's delay. Save this example as `timeout_test.go`.
+How long should the app wait for a reply? In `timeout_test.go`, the server waits a minute but the client gives up after 100 milliseconds. The test checks that the client reports a timeout.
 
 ```go
 package users_test
@@ -108,13 +110,15 @@ func TestUsersTimeout(t *testing.T) {
 }
 ```
 
-The test checks the client's error without measuring elapsed time. The server stops waiting when the request context is cancelled. Other routes can respond while this one waits.
+The test checks why the request ended, so small differences in timing won’t make it fail. When the server learns that the client has cancelled the request, it stops waiting. Meanwhile, it can answer other requests.
 
-To test explicit cancellation after the request reaches the server, wait for `srv.Calls(http.MethodGet, "/users")` to reach one before cancelling the request context. Use a deadline to bound that wait. See [TestCancelDuringDelay](../timing_test.go) for a complete example.
+You can also cancel a request yourself. Wait until `srv.Calls(http.MethodGet, "/users")` reaches one so you know the server received it, then cancel the request through its Go context. Set a time limit on that wait in case the request never arrives. See [TestCancelDuringDelay](../timing_test.go).
 
 ## Check a retried POST
 
-A client can recover from a `503` while accidentally changing the idempotency key or sending an empty body on retry. Use `Inspect` to check both attempts. Save this test as `orders_test.go`.
+If an app sends an order twice, how can the shop tell it’s the same order? The app sends a unique order reference called an **idempotency key**. A service that recognises the key can avoid creating a second order.
+
+In `orders_test.go`, the first attempt gets `503` (service unavailable) and the retry gets `201` (created). The test checks that both attempts carry the same key and order details. A successful reply alone wouldn’t tell you if either had changed.
 
 ```go
 package users_test
@@ -147,7 +151,7 @@ func TestOrderRetry(t *testing.T) {
 	client.Timeout = 3 * time.Second
 
 	for n := 1; n <= 3; n++ {
-		// Give each attempt a fresh reader and reuse the same key.
+		// Read the order from the start each time and keep the same key.
 		req, err := http.NewRequest(http.MethodPost, srv.URL()+"/orders", strings.NewReader(body))
 		if err != nil {
 			t.Fatal("could not build order request")
@@ -197,15 +201,17 @@ func TestOrderRetry(t *testing.T) {
 }
 ```
 
-The client has three attempts available and stops after the second. Checking `Calls` separately catches an extra retry beyond the two stored observations. These checks verify what the client sent. Verifying how many orders a service committed requires tracking that operation separately. See [inspection_http_test.go](../inspection_http_test.go) for changed keys, changed payloads and concurrent requests.
+The client can try three times. Mischief saves details for only the first two requests, so the separate `Calls` check catches an unwanted third attempt. See [inspection_http_test.go](../inspection_http_test.go) for tests where the key changes, the order changes or several requests arrive together.
 
-See [InspectOptions](inspect-options.md) for capture limits and [Observation](observation.md) for comparison rules.
+Checking what the client sent is only half the story. [TestLostOrderResponse](../response_test.go) also counts the orders the service actually saves.
+
+See [InspectOptions](inspect-options.md) to choose what to save and [Observation](observation.md) to compare the saved data.
 
 ## Recover from transport failures
 
-Save this example as `fault_test.go`. The first request fails before final response headers. The second returns a response, so you must read its body to detect the failure. The next two requests confirm that recovery persists.
+A connection can fail at two different points. In `fault_test.go`, the first request gets no final reply. The second gets a success code, but the server sends only three of the four bytes it promised. The client only discovers the problem when it reads the body. The next two requests both succeed.
 
-The helper uses a private transport with keep-alives disabled. This prevents an automatic retry on a reused connection from hiding the disconnect. The timeout bounds the test. A deadline or cancellation would fail the first assertion about the transport error.
+The helper opens a new connection for each request. If an existing connection breaks, Go might automatically try again and hide the first failure. Each request has a time limit, and the test rejects a timeout or cancellation as evidence of a dropped connection.
 
 ```go
 package users_test
@@ -294,13 +300,13 @@ func faultClient(t *testing.T) *http.Client {
 }
 ```
 
-For a POST that commits before the connection drops, see [TestLostOrderResponse](../response_test.go). The test fixture records the order before handing the request to Mischief. It checks for one commit before retrying, then verifies two requests, one commit and one recognised replay. Both requests must carry the same key and payload. The fixture owns deduplication.
+**What if the shop saved the order but the reply never arrived?** In [TestLostOrderResponse](../response_test.go), the test service saves the order before Mischief drops the connection. The client tries again with the same key and order details. The service recognises the key and skips the duplicate. The test checks that two requests produced just one order. The test service makes that decision. Mischief simulates the lost reply.
 
 ## Test a custom response sequence
 
-Save this as `sequence_test.go`. The first request returns `429` with a custom body and `Retry-After: 5`. Mischief leaves the wait to the client. This test retries immediately to show that the next request advances the [sequence](step.md#response-sequences).
+A busy service can ask a client to slow down. In `sequence_test.go`, the first reply says `429 Too Many Requests`. The `Retry-After: 5` header asks the client to wait five seconds. Mischief leaves that choice to the client.
 
-The second and third requests check that the final JSON response repeats without the rate-limit header.
+This test tries again immediately to show that the next request advances the [sequence](step.md#response-sequences). Both later requests get the same successful JSON reply. Neither carries the instruction to wait.
 
 ```go
 package users_test

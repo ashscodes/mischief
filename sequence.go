@@ -15,12 +15,13 @@ type encodedStep struct {
 
 func (encodedStep) sequenceStep() {}
 
-// Step describes one outcome in a [Route.Sequence]. Use a [Response] or
-// build a step with [Status], [JSON], [XML], [Disconnect] or [Truncate].
+// Step describes what happens on one request in a [Route.Sequence]. Use a
+// [Response] or one of [Status], [JSON], [XML], [Disconnect] or [Truncate].
 type Step interface{ sequenceStep() }
 
-// JSON returns an application/json step. [Route.Sequence] encodes body
-// once with [json.Marshal] during registration.
+// JSON creates a [Step] that sends body as JSON with the given status and
+// the content type application/json. [Route.Sequence] calls [json.Marshal]
+// once during setup.
 func JSON(status int, body any) Step {
 	return encodedStep{
 		body:        body,
@@ -31,13 +32,15 @@ func JSON(status int, body any) Step {
 	}
 }
 
-// Status returns a sequence step with an empty body.
+// Status creates a [Response] with the given HTTP status and an empty body. Use
+// it in [Route.Sequence] when only the status matters.
 func Status(status int) Response {
 	return Response{Status: status}
 }
 
-// XML returns an application/xml step. [Route.Sequence] encodes body
-// once with [xml.Marshal] during registration.
+// XML creates a [Step] that sends body as XML with the given status and the
+// content type application/xml. [Route.Sequence] calls [xml.Marshal] once
+// during setup.
 func XML(status int, body any) Step {
 	return encodedStep{
 		body:        body,

@@ -83,7 +83,8 @@ func FuzzValidateKey(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, method, path string) {
-		// NewRequest accepts an empty method as GET. Mischief requires an explicit one.
+		// Go treats a blank method as GET. Mischief requires the caller to
+		// choose one.
 		_, err := http.NewRequest(method, "/", nil)
 		validMethod := method != "" && err == nil
 		validPath := strings.HasPrefix(path, "/") && !strings.ContainsAny(path, "?#")

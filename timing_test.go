@@ -68,7 +68,8 @@ func TestIsolation(t *testing.T) {
 }
 
 func TestServerCleanup(t *testing.T) {
-	// The parent keeps the request alive while the child runs its cleanup.
+	// Keep the request open so we can check that ending the subtest stops the
+	// server.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -103,7 +104,8 @@ func TestServerCleanup(t *testing.T) {
 	}
 }
 
-// Return only after the server has counted the request.
+// Wait until the server counts the request so the test can cancel it during the
+// delay.
 func startSlow(t *testing.T,
 	srv *mischief.Server,
 	ctx context.Context,

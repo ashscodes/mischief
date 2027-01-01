@@ -82,7 +82,8 @@ func TestReservedHeaders(t *testing.T) {
 }
 
 func TestResponseSnapshot(t *testing.T) {
-	// Keep the raw spelling so prepareResponse has to canonicalise it.
+	// Start with a lowercase name to check that prepareResponse changes it to
+	//  X-Tag.
 	raw := map[string][]string{
 		"x-tag": {"a", "b"},
 	}

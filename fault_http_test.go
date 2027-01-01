@@ -40,7 +40,8 @@ func TestFaultClosesConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// HTTP/1.1 defaults to keep-alive. Let the server initiate closure.
+			// Leave the connection open on our side to check that the server
+			// closes it.
 			_, err = io.WriteString(conn, "GET "+path+" HTTP/1.1\r\nHost: "+u.Host+"\r\n\r\n")
 			if err != nil {
 				t.Fatal(err)
@@ -156,8 +157,8 @@ func TestRepeatedTruncation(t *testing.T) {
 	}
 }
 
-// Use a private connection pool so one Do cannot replay a request on a
-// previously used connection. Leave the server's shared transport alone.
+// Open a fresh connection for each request. Otherwise Go could retry on its own
+// and hide the failure this test needs to see.
 func faultClient(t *testing.T) *http.Client {
 	t.Helper()
 	tr := &http.Transport{DisableKeepAlives: true}

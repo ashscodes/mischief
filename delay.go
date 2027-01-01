@@ -21,6 +21,8 @@ func waitForDelay(ctx context.Context, done <-chan struct{}, d time.Duration) bo
 		}
 	}
 
+	// The client may have cancelled just as the timer expired. Check even when
+	// the route has no delay.
 	select {
 	case <-ctx.Done():
 		return false

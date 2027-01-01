@@ -16,23 +16,28 @@ type faultStep struct {
 
 func (faultStep) sequenceStep() {}
 
-// Disconnect returns a [Step] that closes the HTTP/1.1 connection before
-// sending final response headers. If the request includes Expect: 100-continue,
-// Go may send an informational 100 Continue when inspection reads the body.
+// Disconnect creates a [Step] that closes the HTTP/1.1 connection before the
+// server sends final response headers. Use it to test how a client handles a
+// missing reply.
 //
-// The transport may retry the request on a new connection. A retry that reaches
-// the route consumes another attempt.
+// If the client sends Expect: 100-continue, Go may first send 100 Continue to
+// invite it to send the body. This can happen when Mischief reads the body for
+// inspection.
+//
+// The client may automatically try again on a new connection. Each retry that
+// reaches the route counts as another attempt.
 func Disconnect() Step {
 	return faultStep{kind: disconnect}
 }
 
-// Truncate returns a [Step] that sends status and prefix, then closes the
-// HTTP/1.1 connection one byte short of the advertised length. [Route.Sequence]
-// copies prefix during registration. Reading the body to completion with
-// [io.ReadAll] returns the prefix and [io.ErrUnexpectedEOF].
+// Truncate creates a [Step] that cuts an HTTP/1.1 reply short. The server sends
+// the status and promises one more byte than it sends. For example, with a
+// prefix of "abc", the client expects four bytes and receives three.
+// [io.ReadAll] returns those three bytes and [io.ErrUnexpectedEOF].
 //
-// Use a status from 200 to 599. HEAD requests and statuses 204, 205 and 304
-// fail setup even for an empty prefix, which advertises one byte.
+// [Route.Sequence] copies prefix during setup. Use a status from 200 to 599.
+// HEAD requests and statuses 204, 205 and 304 fail setup because they cannot
+// carry a body. This also applies to an empty prefix, which promises one byte.
 func Truncate(status int, prefix []byte) Step {
 	return faultStep{kind: truncate, status: status, prefix: prefix}
 }
