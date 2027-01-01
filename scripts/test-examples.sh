@@ -10,7 +10,21 @@ case "$mode" in
     *) echo "Expected local or a version tag such as v0.1.0" >&2; exit 1 ;;
 esac
 
-consumer=$(mktemp -d)
+work=$(mktemp -d)
+cleanup() {
+    # Go makes downloaded module directories read-only.
+    if [ -d "$work/modcache" ]; then
+        chmod -R u+w "$work/modcache"
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+consumer="$work/consumer"
+mkdir "$consumer"
 printf 'Testing examples in %s\n' "$consumer"
 
 # Only complete Go files start with the consumer package declaration.
@@ -41,8 +55,7 @@ go mod init example.com/users
 if [ "$mode" = local ]; then
     go mod edit -replace="$module=$repo"
 else
-    GOMODCACHE=$(mktemp -d)
-    export GOMODCACHE
+    export GOMODCACHE="$work/modcache"
     go get "$module@$mode"
 fi
 
