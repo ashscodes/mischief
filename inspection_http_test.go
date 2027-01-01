@@ -1,8 +1,11 @@
 package mischief_test
 
 import (
+	"bufio"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +83,103 @@ func TestConcurrentInspection(t *testing.T) {
 	_, ok := srv.Observation("POST", "/orders", keep+1)
 	if ok {
 		t.Fatal("inspection exceeded cap")
+	}
+}
+
+func TestInspectionCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, sent        string
+		truncated, failed bool
+	}{
+		{
+			name:      "truncated",
+			sent:      "abcde",
+			truncated: true,
+			failed:    false,
+		},
+		{
+			name:      "timeout",
+			sent:      "abc",
+			truncated: false,
+			failed:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Register first so the client stays open through server cleanup.
+			var conn net.Conn
+			var watchdog *time.Timer
+			t.Cleanup(func() {
+				if watchdog != nil && !watchdog.Stop() {
+					t.Error("server needed the client to close the incomplete upload")
+				}
+
+				if conn != nil {
+					conn.Close()
+				}
+			})
+
+			srv := mischief.NewServer(t)
+			srv.Post("/upload").
+				Inspect(mischief.InspectOptions{
+					BodyBytes:   4,
+					MaxAttempts: 1,
+				}).
+				ThenStatus(http.StatusCreated)
+
+			u, err := url.Parse(srv.URL())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			conn, err = net.DialTimeout("tcp", u.Host, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			watchdog = time.AfterFunc(5*time.Second, func() { conn.Close() })
+
+			const request = "POST /upload HTTP/1.1\r\nHost: %s\r\nContent-Length: 100\r\n\r\n%s"
+			_, err = fmt.Fprintf(conn, request, u.Host, tc.sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+
+			timeout := time.After(4 * time.Second)
+
+			for {
+				o, ok := srv.Observation("POST", "/upload", 1)
+				if ok {
+					if o.BodyTruncated != tc.truncated || o.BodyReadFailed != tc.failed {
+						t.Fatal("unexpected body inspection flags")
+					}
+					break
+				}
+
+				select {
+				case <-ticker.C:
+				case <-timeout:
+					t.Fatal("inspection did not finish")
+				}
+			}
+
+			if tc.truncated {
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				resp.Body.Close()
+
+				if resp.StatusCode != http.StatusCreated || !resp.Close {
+					t.Fatal("expected 201 with connection closure")
+				}
+			}
+		})
 	}
 }
 

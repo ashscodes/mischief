@@ -23,7 +23,8 @@ const (
 type InspectOptions struct {
 	// BodyBytes limits each body to 0–65536 bytes. Zero disables body
 	// inspection. Reads have a two-second deadline. Mischief reads up to
-	// one extra byte to detect overflow and discards incomplete bodies.
+	// one extra byte to detect overflow. Truncated or failed reads discard
+	// the partial body and prevent connection reuse.
 	BodyBytes int
 
 	// Headers selects up to eight distinct request header names, each at
@@ -105,10 +106,15 @@ func (in *inspector) capture(w http.ResponseWriter, r *http.Request, n int64) {
 			o.BodyReadFailed = true
 		} else {
 			o.readBody(r.Body, limit)
-			err := rc.SetReadDeadline(time.Time{})
-			if err != nil {
-				w.Header().Set("Connection", "close")
+			// net/http may drain unread bytes even when closing the connection.
+			// Keep the deadline in force unless we reached the end of the body.
+			if o.complete {
+				err = rc.SetReadDeadline(time.Time{})
 			}
+		}
+
+		if !o.complete || err != nil {
+			w.Header().Set("Connection", "close")
 		}
 	}
 
