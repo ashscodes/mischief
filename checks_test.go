@@ -28,6 +28,10 @@ type setupFailure struct {
 	message string
 }
 
+func (f *setupFailure) Fatal(args ...any) {
+	f.Fatalf("%s", fmt.Sprint(args...))
+}
+
 func (f *setupFailure) Fatalf(format string, args ...any) {
 	f.message = fmt.Sprintf(format, args...)
 	panic(f)
